@@ -3,8 +3,9 @@
 # GitHub (test/mocks/gh) and a keyserver that's a keyring (test/mocks/gpg).
 #
 # Each @test runs in its own subshell, so the test that replaces MASTER (with a
-# protected master key) changes it for itself only, as meant.
-# shellcheck disable=SC2030,SC2031
+# protected master key) changes it for itself only, as meant. $stderr is set by
+# bats' `run --separate-stderr` (older shellcheck doesn't know).
+# shellcheck disable=SC2030,SC2031,SC2154
 
 load test_helper
 

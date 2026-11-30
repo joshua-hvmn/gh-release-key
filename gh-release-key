@@ -331,7 +331,7 @@ take_lock() {
 
 need_tools() {
     local t
-    for t in gpg gpg-connect-agent gpgconf "$@"; do
+    for t in gpg gpg-connect-agent gpgconf awk sed grep stat mktemp mkfifo date tr paste sort comm sha256sum dirname "$@"; do
         command -v "$t" >/dev/null 2>&1 || die "$t not found"
     done
     local v
@@ -772,12 +772,18 @@ new_passphrase() {
     printf '%s\n' "$p"
 }
 
+# agent_grips: the keygrips gpg-agent holds, sorted
+agent_grips() {
+    gpg-connect-agent 'KEYINFO --list' /bye 2>/dev/null | awk '$1 == "S" && $2 == "KEYINFO" { print $3 }' | sort
+}
+
 # make_subkey <passphrase>: has gpg-agent generate an ed25519 key protected by
 # <passphrase> (handed over on a pipe), and binds it to MASTER as a signing
 # subkey whose binding signature names REPO. Sets NEW_FPR.
 make_subkey() {
     local dir grip
     new_scratch dir
+    agent_grips >"$dir/before"
     # --inq-passwd: the passphrase comes from us, not a pinentry. --preset: the
     # agent caches it for the binding's back-signature (cleared on exit).
     printf '/let P %s\n/definq NEWPASSWD P\n/let K %s\n/definq KEYPARAM K\nGENKEY --inq-passwd --preset\n/bye\n' \
@@ -787,13 +793,21 @@ make_subkey() {
         die "gpg-agent couldn't make a key: $(grep -a '^ERR' "$dir/genkey")"
     fi
     grip=$(awk '$1 == "S" && $2 == "KEYGRIP" { print $3; exit }' "$dir/genkey")
+    if [[ -z $grip ]]; then
+        # Not every GnuPG reports it: then it's the one key the agent didn't
+        # have before (the lock keeps other runs out; READKEY proves it below)
+        local -a new
+        mapfile -t new < <(agent_grips | comm -13 "$dir/before" -)
+        ((${#new[@]} == 1)) || die "couldn't tell which key gpg-agent made"
+        grip=${new[0]}
+    fi
     [[ $grip =~ ^[0-9A-F]{40}$ ]] || die "gpg-agent didn't say which key it made"
     RB_GRIP=$grip PRESET_GRIP=$grip
     # The agent holds that keygrip, and it's the public key GENKEY returned
     # (-a: the key's bytes can include a NUL, which would make grep call it binary)
     gpg-connect-agent "READKEY $grip" /bye 2>/dev/null | grep -a '^D ' >"$dir/readkey" || true
     grep -a '^D ' "$dir/genkey" >"$dir/made" || true
-    if [[ ! -s $dir/made ]] || ! cmp -s "$dir/made" "$dir/readkey"; then
+    if [[ ! -s $dir/made || $(sha256sum <"$dir/made") != "$(sha256sum <"$dir/readkey")" ]]; then
         die "gpg-agent's key $grip isn't the one it just made"
     fi
 
@@ -1100,7 +1114,9 @@ revoke_subkey() {
     gpg_edit answers --edit-key "$MASTER" || die "gpg couldn't revoke the subkey"
     read_subkeys
     local i
-    i=$(sk_index "$1") && [[ $(sk_state "$i") == revoked ]] || die "the subkey isn't revoked after all"
+    if ! i=$(sk_index "$1") || [[ $(sk_state "$i") != revoked ]]; then
+        die "the subkey isn't revoked after all"
+    fi
 }
 
 cmd_revoke() {
@@ -1293,7 +1309,7 @@ check_key() {
 
 # check_env: the environment's protections and contents
 check_env() {
-    if ((! ENV_EXISTS)); then
+    if ((ENV_EXISTS == 0)); then
         fail "no '$ENVIRONMENT' environment"
         return 0
     fi
@@ -1406,7 +1422,9 @@ cmd_verify() {
             ;;
         esac
     done <<<"$st"
-    ((good && ! bad)) && [[ -n $sigfpr ]] || die "BAD: the signature doesn't verify against $(fmt_fpr "$MASTER")"
+    if ((good == 0 || bad)) || [[ -z $sigfpr ]]; then
+        die "BAD: the signature doesn't verify against $(fmt_fpr "$MASTER")"
+    fi
     [[ $primary == "$MASTER" ]] || die "BAD: signed by $primary, not by $MASTER's key"
     read_subkeys "$home"
     local i
