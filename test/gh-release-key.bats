@@ -1,6 +1,10 @@
 #!/usr/bin/env bats
 # gh-release-key against the real gpg (in throwaway keyrings on tmpfs), a mocked
 # GitHub (test/mocks/gh) and a keyserver that's a keyring (test/mocks/gpg).
+#
+# Each @test runs in its own subshell, so the test that replaces MASTER (with a
+# protected master key) changes it for itself only, as meant.
+# shellcheck disable=SC2030,SC2031
 
 load test_helper
 
@@ -118,7 +122,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [[ "$(secret tester/proj GPG_PASSPHRASE)" =~ ^[A-Za-z0-9+/]{40}$ ]]
 
     # This machine has no copy, and gpg-agent no longer holds its passphrase
-    ! has_local_secret "$fpr"
+    run ! has_local_secret "$fpr"
     run gpg-connect-agent 'KEYINFO --list' /bye
     [[ "$output" != *" 1 P "* ]]
     # The keyserver has it
@@ -390,7 +394,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     run ci_sign tester/proj
     [[ "$output" == "[GNUPG:] VALIDSIG $new "* ]]
     [[ "$(subkeys)" == *"$old u s"* ]] # still valid, nowhere in CI
-    ! has_local_secret "$new"
+    run ! has_local_secret "$new"
 
     run gh-release-key rotate tester/proj --yes --revoke-old
     [ "$status" -eq 0 ]
@@ -409,12 +413,9 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     has_local_secret "$hand"
     run gh-release-key rotate tester/proj --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Old subkey   $(
-        fmt() { printf '%s %s' "${1:0:4}" "${1:4:4}"; }
-        fmt "$hand"
-    )"* ]]
+    [[ "$output" == *"Old subkey   ${hand:0:4} ${hand:4:4}"* ]]
     [[ "$output" == *"its secret on this machine is deleted"* ]]
-    ! has_local_secret "$hand"
+    run ! has_local_secret "$hand"
     [ "$(notation_of "$(variable tester/proj GPG_FINGERPRINT)")" = "signs-for@joshua-hvmn.github.io=https://github.com/tester/proj" ]
 }
 
@@ -519,7 +520,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [ "$status" -eq 0 ]
     # The pinentry was asked, and only about the master key
     [ -s "$TESTBIN/pinentry.log" ]
-    ! grep -v "ID ${MASTER:24:16}," "$TESTBIN/pinentry.log"
+    run ! grep -v "ID ${MASTER:24:16}," "$TESTBIN/pinentry.log"
     # The master passphrase never reached a command line, GitHub, or a file
     assert_not_log "$pass"
     run grep -rlF --exclude=pinentry.pass --exclude-dir=gnupg -- "$pass" "$TESTROOT" "$TESTBIN"

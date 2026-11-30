@@ -113,9 +113,11 @@ lint: ## Run shellcheck and shfmt over the script, tests and packaging
 	@printf ' %-8s %s\n' "LINT" " Running shellcheck..."
 	$(Q)$(SHELLCHECK) -s bash $(TARGET)
 	$(Q)$(SHELLCHECK) -s bash test/*.bash test/mocks/*
+	$(Q)$(SHELLCHECK) test/*.bats
 	$(Q)if [ -f $(PACKAGING) ]; then $(SHELLCHECK) $(PACKAGING); fi
 	@printf ' %-8s %s\n' "FMT" " Running shfmt..."
 	$(Q)$(SHFMT) -l -d -i 4 $(TARGET) test/*.bash test/mocks/*
+	$(Q)$(SHFMT) -l -d -i 4 -ln bats test/*.bats
 	$(Q)if [ -f $(PACKAGING) ]; then $(SHFMT) -l -d -i 4 $(PACKAGING); fi
 
 test-unit: ## Run the test suite (real gpg, mocked GitHub and keyserver; needs bats, jq, gpg)
