@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# A pinentry for the tests: answers gpg-agent with the passphrase in
+# pinentry.pass next to it, and logs what it was asked (the agent's
+# description of the key) to pinentry.log. Files, because gpg-agent starts
+# pinentry with a scrubbed environment.
+here=$(dirname -- "$0")
+pass=$(cat "$here/pinentry.pass")
+echo "OK Pleased to meet you"
+desc=''
+while IFS= read -r line; do
+    case $line in
+    'SETDESC '*) desc=${line#SETDESC } ;;
+    GETPIN)
+        printf 'GETPIN %s\n' "$desc" >>"$here/pinentry.log"
+        printf 'D %s\nOK\n' "$pass"
+        continue
+        ;;
+    BYE)
+        echo OK 2>/dev/null
+        exit 0
+        ;;
+    esac
+    echo OK
+done

@@ -1,0 +1,280 @@
+# A release workflow for a key made with gh-release-key (https://github.com/joshua-hvmn/gh-release-key).
+# Copy it to .github/workflows/release.yml and change the two steps marked CHANGE.
+#
+#   v1.3.0-rc.1  (any tag containing "-")  -> GitHub *prerelease*, from any branch
+#   v1.3.0       (plain vX.Y.Z)            -> full release, only if the commit is on main
+#
+# Two jobs, so the signing key is never in a job that runs the repository's code:
+#   build    checks the tag, runs your tests, builds the tarball. No secrets,
+#            a read-only token.
+#   publish  runs in the `release` environment, which gh-release-key set up: it waits
+#            for a reviewer's approval, then signs the tarball with the subkey,
+#            attests build provenance, and publishes. It never checks out or
+#            runs the repository's code.
+#
+# What publish relies on, all set up by `gh release-key new`:
+#   - secrets GPG_PRIVATE_KEY (the subkey, armored) and GPG_PASSPHRASE, and the
+#     variable GPG_FINGERPRINT (the subkey's fingerprint), in the environment only
+#   - the master key published on keyserver.ubuntu.com, with the subkey: Sign
+#     merges in the published copy, so `gh release-key extend` needs nothing here
+#
+# It expects a VERSION file holding X.Y.Z, a CHANGELOG.md with "## vX.Y.Z"
+# sections (for the release notes; it falls back to generated notes), and, if
+# you package for the AUR, packaging/render (see gh-release-key's own repository).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # full history and tags, for the "is it on main" check
+          persist-credentials: false
+
+      - name: Classify tag
+        id: tag
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$GITHUB_REF_NAME' is not vX.Y.Z or vX.Y.Z-<prerelease>."
+            exit 1
+          fi
+          case "$GITHUB_REF_NAME" in
+            *-*) echo "prerelease=true"  >>"$GITHUB_OUTPUT" ;;
+            *)   echo "prerelease=false" >>"$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Stable tags must be on main
+        if: steps.tag.outputs.prerelease == 'false'
+        run: |
+          commit=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main || {
+            echo "::error::$GITHUB_REF_NAME is not on main; stable releases are tagged on main with 'git workflow branch release'."
+            exit 1
+          }
+
+      - name: VERSION must match the tag
+        run: |
+          want="${GITHUB_REF_NAME%%-*}" # v1.3.0-rc.1 -> v1.3.0
+          have=$(tr -d '[:space:]' <VERSION)
+          [ "$have" = "$want" ] || [ "v$have" = "$want" ] || {
+            echo "::error::VERSION says $have but the tag is $GITHUB_REF_NAME. Bump VERSION (and CHANGELOG.md) in a pull request into main first."
+            exit 1
+          }
+
+      # CHANGE: your project's checks
+      - name: Lint and test
+        run: make check
+
+      # CHANGE: how your release tarball is made. It must end up as
+      # dist/<repository>-<tag>.tar.gz; `git archive` of the tag is a good default.
+      - name: Build
+        id: build
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          name="$REPO_NAME-$GITHUB_REF_NAME"
+          mkdir dist
+          git archive --format=tar.gz --prefix="$name/" -o "dist/$name.tar.gz" "$GITHUB_REF_NAME"
+          (cd dist && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256")
+          # Handed to publish as a job output, which doesn't go through artifact
+          # storage, so publish can tell if the tarball changed on the way
+          echo "sha256=$(cut -d ' ' -f 1 "dist/$name.tar.gz.sha256")" >>"$GITHUB_OUTPUT"
+
+      # A stable release carries the AUR PKGBUILD, filled in with its version
+      # and the tarball's hash. A prerelease gets none: makepkg allows no '-'
+      # in pkgver, and packages follow stable releases. See packaging/README.md.
+      - name: Packaging recipe
+        id: recipes
+        if: steps.tag.outputs.prerelease == 'false' && hashFiles('packaging/render') != ''
+        env:
+          SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          packaging/render "$GITHUB_REF_NAME" "$SHA256" dist/
+          bash -n dist/PKGBUILD
+          # Its hash goes to publish as a job output too, like the tarball's
+          echo "pkgbuild=$(sha256sum dist/PKGBUILD | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+
+      # The CHANGELOG section for this version ("## v1.3.0 ..."); a prerelease
+      # uses the section of the version it leads up to.
+      - name: Release notes
+        run: |
+          version="${GITHUB_REF_NAME%%-*}"
+          awk -v v="$version" '/^## / { on = ($2 == v); next } on' CHANGELOG.md >dist/notes.md
+          if [ -s dist/notes.md ]; then
+            echo "Using the CHANGELOG section for $version"
+          else
+            echo "::warning::No '## $version' section in CHANGELOG.md; generating notes from commits."
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+    outputs:
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      pkgbuild_sha256: ${{ steps.recipes.outputs.pkgbuild }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release # waits for approval; only this job can read the key
+    permissions:
+      contents: write # create the release
+      id-token: write # sigstore certificate for the attestation
+      attestations: write # store the attestation
+    env:
+      TARBALL: ${{ github.event.repository.name }}-${{ github.ref_name }}.tar.gz
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+
+      # The tarball must be the one build made: checked against the hash build
+      # passed as a job output, not against the .sha256 file that travelled
+      # with it through artifact storage
+      - name: Check the tarball against build's hash
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          [ -n "$SHA256" ] || { echo "::error::build passed no sha256 output."; exit 1; }
+          echo "$SHA256  $TARBALL" | sha256sum -c -
+          echo "$SHA256  $TARBALL" | cmp -s - "$TARBALL.sha256" || {
+            echo "::error::$TARBALL.sha256 doesn't match the hash build computed."
+            exit 1
+          }
+
+      # The PKGBUILD came through artifact storage too, so it's checked the
+      # same way, against the hash build passed as a job output. Sign signs any
+      # PKGBUILD it finds, so one build didn't make is refused.
+      - name: Check the PKGBUILD against build's hash
+        env:
+          PKGBUILD_SHA256: ${{ needs.build.outputs.pkgbuild_sha256 }}
+        run: |
+          if [ -n "$PKGBUILD_SHA256" ]; then
+            echo "$PKGBUILD_SHA256  PKGBUILD" | sha256sum -c -
+          elif [ -e PKGBUILD ]; then
+            echo "::error::A PKGBUILD arrived that build didn't make."
+            exit 1
+          fi
+
+      - name: Sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_FINGERPRINT: ${{ vars.GPG_FINGERPRINT }}
+          KEYSERVER: hkps://keyserver.ubuntu.com
+        run: |
+          set -euo pipefail
+          for v in GPG_PRIVATE_KEY GPG_PASSPHRASE GPG_FINGERPRINT; do
+            [ -n "${!v:-}" ] || { echo "::error::$v is not set on the 'release' environment."; exit 1; }
+          done
+          fpr="${GPG_FINGERPRINT//[[:space:]]/}"
+          fpr="${fpr^^}" # gpg prints fingerprints in upper case
+
+          # Throwaway keyrings, removed when this step ends:
+          #   KEYS  the signing key from the secret
+          #   PUB   only your key as published on the keyserver: what users verify with
+          KEYS=$(mktemp -d) PUB=$(mktemp -d)
+          export GNUPGHOME="$KEYS"
+          trap 'for h in "$KEYS" "$PUB"; do GNUPGHOME=$h gpgconf --kill all || true; done; rm -rf "$KEYS" "$PUB"' EXIT
+
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          primary=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+
+          # Merge in the published key, so an expiry you extended (or a subkey you
+          # revoked) on your laptop takes effect without re-exporting the secret.
+          published=""
+          if GNUPGHOME=$PUB gpg --batch --quiet --keyserver "$KEYSERVER" --recv-keys "$primary"; then
+            GNUPGHOME=$PUB gpg --batch --export "$primary" | gpg --batch --quiet --import
+            published=1
+          else
+            echo "::warning::Could not fetch $primary from $KEYSERVER; using the key as stored in GPG_PRIVATE_KEY."
+          fi
+
+          printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 --local-user "$fpr" \
+            --detach-sign --armor --output "$TARBALL.sig" "$TARBALL" || {
+            echo "::error::Signing failed. Check GPG_PASSPHRASE, that GPG_FINGERPRINT is a key in GPG_PRIVATE_KEY, and that it hasn't expired."
+            exit 1
+          }
+
+          # The signature must come from the key users are told to trust. This
+          # catches a wrong or rotated key in the secret before anyone downloads it.
+          status=$(gpg --batch --status-fd 1 --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null || true)
+          printf '%s\n' "$status" | grep -qE "^\[GNUPG:\] VALIDSIG .*\b${fpr}\b" || {
+            echo "::error::Signature does not verify against GPG_FINGERPRINT ($fpr)."
+            exit 1
+          }
+          signer=$(printf '%s\n' "$status" | awk '$2 == "VALIDSIG" { print $3; exit }')
+
+          # Users only have the published key, so it must include the signing subkey
+          if [ -n "$published" ] && ! GNUPGHOME=$PUB gpg --batch --quiet --verify "$TARBALL.sig" "$TARBALL" 2>/dev/null; then
+            echo "::error::Your key on $KEYSERVER can't verify this signature. Publish the signing subkey: gpg --keyserver $KEYSERVER --send-keys $primary"
+            exit 1
+          fi
+
+          # Expiry reminder, while there's still time to extend it
+          expires=$(gpg --batch --with-colons --list-keys "$primary" |
+            awk -F: -v s="$signer" '$1 == "pub" || $1 == "sub" { e = $7 } $1 == "fpr" && $10 == s { print e; exit }')
+          if [ -n "$expires" ]; then
+            days=$(( (expires - $(date +%s)) / 86400 ))
+            if [ "$days" -lt 60 ]; then
+              echo "::warning::Signing key $signer expires in $days days. On your laptop: gpg --quick-set-expire $primary 1y $signer && gpg --keyserver $KEYSERVER --send-keys $primary"
+            fi
+          fi
+          echo "Signed $TARBALL with $signer"
+
+          # A stable release's PKGBUILD, with the same key
+          for f in PKGBUILD; do
+            [ -f "$f" ] || continue
+            printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+              --passphrase-fd 0 --local-user "$fpr" \
+              --detach-sign --armor --output "$f.sig" "$f" || {
+              echo "::error::Signing $f failed."
+              exit 1
+            }
+            status=$(gpg --batch --status-fd 1 --verify "$f.sig" "$f" 2>/dev/null || true)
+            printf '%s\n' "$status" | grep -qE "^\[GNUPG:\] VALIDSIG .*\b${fpr}\b" || {
+              echo "::error::The signature on $f does not verify against GPG_FINGERPRINT ($fpr)."
+              exit 1
+            }
+            echo "Signed $f with $signer"
+          done
+
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.TARBALL }}
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          flags=(--verify-tag --title "$GITHUB_REF_NAME")
+          if [ -s notes.md ]; then
+            flags+=(--notes-file notes.md)
+          else
+            flags+=(--generate-notes)
+          fi
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          assets=("$TARBALL" "$TARBALL.sha256" "$TARBALL.sig")
+          if [ -f PKGBUILD ]; then
+            assets+=(PKGBUILD PKGBUILD.sig)
+          fi
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" "${assets[@]}"

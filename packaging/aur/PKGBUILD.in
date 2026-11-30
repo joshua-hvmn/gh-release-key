@@ -1,0 +1,37 @@
+# Maintainer: Joshua Haveman <192386592+joshua-hvmn@users.noreply.github.com>
+#
+# A template: packaging/render fills in the version and the tarball's sha256,
+# and every stable release's page has the result as PKGBUILD (with
+# PKGBUILD.sig), ready for the AUR. See packaging/README.md.
+#
+# Builds from the signed release tarball. makepkg checks the signature against
+# the primary key below. Import the key once with:
+#   gpg --recv-keys 4474376DA30B98D6FC34D217348CC5A7E89CC1CD
+
+pkgname=gh-release-key
+_name=gh-release-key # the project and tarball name, if pkgname ever differs
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Per-repository OpenPGP signing subkeys for GitHub Actions releases'
+arch=('any')
+url='https://github.com/joshua-hvmn/gh-release-key'
+license=('MIT')
+depends=('bash' 'gnupg' 'github-cli' 'coreutils' 'gawk' 'util-linux')
+checkdepends=('bash-bats' 'jq')
+source=("$url/releases/download/v$pkgver/$_name-v$pkgver.tar.gz"{,.sig})
+sha256sums=('@SHA256@'
+    'SKIP')
+validpgpkeys=('4474376DA30B98D6FC34D217348CC5A7E89CC1CD') # Joshua Haveman
+
+check() {
+    cd "$_name-v$pkgver"
+    make test-unit
+}
+
+package() {
+    cd "$_name-v$pkgver"
+    make prefix=/usr DESTDIR="$pkgdir" install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md SECURITY.md CHANGELOG.md docs/notation.md
+    install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/examples" examples/release.yml
+}

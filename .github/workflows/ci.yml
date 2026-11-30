@@ -1,0 +1,130 @@
+name: CI
+on:
+  push:
+    branches: [main, "hotfix/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # GnuPG 2.2 (Debian) and 2.4 (Ubuntu, Arch), with 2.3 in its own job below:
+  # the tests run the real gpg
+  unit-tests:
+    name: Lint and Test (${{ matrix.distro }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu
+            image: ubuntu:24.04
+          - distro: debian
+            image: debian:bookworm-slim
+          - distro: arch
+            image: archlinux:latest
+    container:
+      image: ${{ matrix.image }}
+      options: --user root
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          set -euo pipefail
+          case "${{ matrix.distro }}" in
+          ubuntu|debian)
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              shellcheck shfmt bats git ca-certificates make gnupg jq util-linux
+            ;;
+          arch)
+            pacman -Syu --noconfirm --needed shellcheck shfmt bats git make gnupg jq util-linux
+            ;;
+          esac
+        shell: bash
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test-unit
+
+      # Installs into a temporary prefix, runs that copy (help, version), then
+      # checks that uninstall leaves nothing
+      - name: Install check
+        run: make installcheck
+
+  # RHEL 9's GnuPG 2.3, the one widely shipped 2.3 (the prompt-driven paths
+  # are what differ between versions). bats isn't packaged there, so it's
+  # installed from a tag pinned by its commit.
+  gnupg-2-3:
+    name: Test (rockylinux 9, GnuPG 2.3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: rockylinux:9
+      options: --user root
+    env:
+      BATS_COMMIT: 3bca150ec86275d6d9d5a4fd7d48ab8b6c6f3d87 # v1.13.0
+    steps:
+      - name: Install tools
+        run: dnf install -y --setopt=install_weak_deps=False git make gnupg2 jq util-linux gawk diffutils findutils
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install bats (pinned by commit)
+        run: |
+          git clone --quiet https://github.com/bats-core/bats-core /tmp/bats
+          git -C /tmp/bats checkout --quiet "$BATS_COMMIT"
+          [ "$(git -C /tmp/bats rev-parse HEAD)" = "$BATS_COMMIT" ]
+          /tmp/bats/install.sh /usr/local
+
+      - name: Test
+        run: |
+          gpg --version | head -n 1
+          make test-unit
+
+      - name: Install check
+        run: make installcheck
+
+  # The PKGBUILD a release would carry, checked by Arch's own tools: makepkg
+  # reads it (as .SRCINFO, what the AUR shows), and namcap lints it. The hash
+  # is a stand-in; the release fills in the real one.
+  recipes:
+    name: PKGBUILD (makepkg, namcap)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: archlinux:base-devel
+    steps:
+      # Without git, actions/checkout downloads an archive, which leaves out
+      # packaging/ (see .gitattributes)
+      - name: Install git and namcap
+        run: pacman -Syu --noconfirm --needed git namcap
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Render the recipe
+        run: |
+          version=$(tr -d '[:space:]' <VERSION)
+          packaging/render "v${version#v}" "$(printf '0%.0s' $(seq 64))" /tmp/recipes
+
+      # makepkg won't run as root, which is what the container runs as
+      - name: makepkg --printsrcinfo and namcap
+        run: |
+          useradd --create-home builder
+          chown -R builder /tmp/recipes
+          cd /tmp/recipes
+          su builder -c 'makepkg --printsrcinfo' | tee .SRCINFO
+          namcap PKGBUILD

@@ -1,0 +1,8 @@
+# Build
+build/
+gh-release-key-*.tar.gz
+gh-release-key-*.tar.gz.sha256
+
+# Operating System
+.DS_Store
+thumbs.db

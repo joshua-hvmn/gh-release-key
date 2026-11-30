@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# gh for the tests: the parts of GitHub's API gh-release-key uses, kept in $MOCK_GH
+# and answered the way GitHub does (including 404s). Every call is logged to
+# $MOCK_LOG; secret values only ever arrive on stdin, and the log says if not.
+#
+#   $MOCK_GH/user.json                          the logged-in user
+#   $MOCK_GH/repos/<owner>/<repo>/repo.json     a repository you can see
+#   .../env/<name>/{env.json,policies.json}     an environment and its rules
+#   .../env/<name>/{secrets,vars}/<NAME>        its secrets and variables
+#   .../secrets/<NAME>, .../org-secrets/<NAME>  repository and org secrets
+#   $MOCK_GH/fail/<what>                        make <what> fail: auth,
+#                                               secret-set, env-put
+
+set -euo pipefail
+echo "gh $*" >>"$MOCK_LOG"
+G=$MOCK_GH
+
+notfound() {
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1
+}
+failing() { [[ -e $G/fail/$1 ]]; }
+repodir() { printf '%s/repos/%s' "$G" "${1,,}"; }
+
+cmd=${1:-}
+shift || true
+case $cmd in
+auth)
+    failing auth && {
+        echo "You are not logged into any GitHub hosts." >&2
+        exit 1
+    }
+    exit 0
+    ;;
+secret)
+    sub=$1 name=$2
+    shift 2
+    env='' repo=''
+    while (($#)); do
+        case $1 in
+        --env) env=$2 && shift ;;
+        --repo) repo=$2 && shift ;;
+        --body | -b) echo "SECRET-IN-ARGV $name" >>"$MOCK_LOG" ;;
+        esac
+        shift
+    done
+    d=$(repodir "$repo")/env/$env/secrets
+    case $sub in
+    set)
+        failing secret-set && {
+            echo "failed to set secret" >&2
+            exit 1
+        }
+        mkdir -p "$d"
+        cat >"$d/$name"
+        ;;
+    delete) rm -f "$d/$name" ;;
+    esac
+    exit 0
+    ;;
+api) ;;
+*)
+    echo "mock gh: unexpected command: $cmd $*" >&2
+    exit 64
+    ;;
+esac
+
+method=GET jq='' input='' endpoint=''
+fields=()
+while (($#)); do
+    case $1 in
+    -X) method=$2 && shift ;;
+    --jq) jq=$2 && shift ;;
+    --input) input=$2 && shift ;;
+    -f) fields+=("$2") && shift ;;
+    --paginate | --silent) ;;
+    *) endpoint=$1 ;;
+    esac
+    shift
+done
+
+body='{}'
+if [[ $input == - ]]; then
+    body=$(cat)
+elif ((${#fields[@]})); then
+    for f in "${fields[@]}"; do
+        body=$(jq --arg k "${f%%=*}" --arg v "${f#*=}" '. + {($k): $v}' <<<"$body")
+    done
+fi
+
+out() {
+    if [[ -n $jq ]]; then jq -r "$jq"; else cat; fi
+}
+
+re_repo='^repos/([^/]+)/([^/]+)'
+if [[ $endpoint == user ]]; then
+    out <"$G/user.json"
+elif [[ $endpoint =~ $re_repo$ ]]; then
+    f=$(repodir "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}")/repo.json
+    [[ -f $f ]] || notfound
+    out <"$f"
+elif [[ $endpoint =~ $re_repo/environments/([^/]+)(/.*)?$ ]]; then
+    r=$(repodir "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}") e=${BASH_REMATCH[3]} rest=${BASH_REMATCH[4]:-}
+    [[ -f $r/repo.json ]] || notfound
+    d=$r/env/$e
+    case "$method $rest" in
+    'GET ')
+        [[ -f $d/env.json ]] || notfound
+        out <"$d/env.json"
+        ;;
+    'PUT ')
+        failing env-put && {
+            echo "gh: Validation Failed (HTTP 422)" >&2
+            exit 1
+        }
+        mkdir -p "$d"
+        uid=$(jq .id "$G/user.json") login=$(jq -r .login "$G/user.json")
+        jq --arg name "$e" --argjson uid "$uid" --arg login "$login" '{
+            name: $name,
+            can_admins_bypass: (if has("can_admins_bypass") then .can_admins_bypass else true end),
+            protection_rules: [if ((.reviewers // []) | length) > 0 then {
+                type: "required_reviewers",
+                prevent_self_review: (.prevent_self_review // false),
+                reviewers: [.reviewers[] | {type, reviewer: {id,
+                    login: (if .id == $uid then $login else "user\(.id)" end)}}]
+            } else empty end],
+            deployment_branch_policy: .deployment_branch_policy
+        }' <<<"$body" >"$d/env.json"
+        out <"$d/env.json"
+        ;;
+    'GET /deployment-branch-policies')
+        [[ -f $d/env.json ]] || notfound
+        if [[ -f $d/policies.json ]]; then out <"$d/policies.json"; else echo '{"branch_policies":[]}' | out; fi
+        ;;
+    'POST /deployment-branch-policies')
+        [[ -f $d/policies.json ]] || echo '{"branch_policies":[]}' >"$d/policies.json"
+        jq --argjson p "$body" '.branch_policies += [$p]' "$d/policies.json" >"$d/p.tmp"
+        mv "$d/p.tmp" "$d/policies.json"
+        echo "$body" | out
+        ;;
+    'GET /secrets')
+        [[ -f $d/env.json ]] || notfound
+        mkdir -p "$d/secrets"
+        find "$d/secrets" -type f -printf '%f\n' | sort | jq -R . | jq -s '{secrets: [.[] | {name: .}]}' | out
+        ;;
+    'POST /variables')
+        mkdir -p "$d/vars"
+        n=$(jq -r .name <<<"$body")
+        [[ ! -e $d/vars/$n ]] || {
+            echo "gh: Already exists (HTTP 409)" >&2
+            exit 1
+        }
+        jq -r .value <<<"$body" >"$d/vars/$n"
+        ;;
+    'GET /variables/'* | 'PATCH /variables/'* | 'DELETE /variables/'*)
+        n=${rest#/variables/}
+        [[ -f $d/vars/$n ]] || notfound
+        case $method in
+        GET) jq -n --arg n "$n" --arg v "$(cat "$d/vars/$n")" '{name: $n, value: $v}' | out ;;
+        PATCH) jq -r .value <<<"$body" >"$d/vars/$n" ;;
+        DELETE) rm -f "$d/vars/$n" ;;
+        esac
+        ;;
+    *)
+        echo "mock gh: unexpected call: $method $endpoint" >&2
+        exit 64
+        ;;
+    esac
+elif [[ $endpoint =~ $re_repo/actions/(secrets|organization-secrets)$ ]]; then
+    r=$(repodir "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}")
+    sub=secrets
+    [[ ${BASH_REMATCH[3]} == organization-secrets ]] && sub=org-secrets
+    mkdir -p "$r/$sub"
+    find "$r/$sub" -type f -printf '%f\n' | sort | jq -R . | jq -s '{secrets: [.[] | {name: .}]}' | out
+else
+    echo "mock gh: unexpected endpoint: $method $endpoint" >&2
+    exit 64
+fi
