@@ -11,9 +11,12 @@ make installcheck
 ```
 
 You need `shellcheck`, `shfmt`, `bats`, `jq` and GnuPG. The tests never touch your keys or
-GitHub: each one runs the real gpg on throwaway keyrings under `/dev/shm`, against a mocked
-`gh` (`test/mocks/gh`), a keyserver that's a keyring (`test/mocks/gpg`) and a pinentry
-(`test/mocks/pinentry`).
+GitHub: each one runs the real gpg on throwaway keyrings under `/dev/shm` (or `$TEST_TMPFS`),
+against a mocked `gh` (`test/mocks/gh`), a keyserver that's a keyring (`test/mocks/gpg`) and a
+pinentry (`test/mocks/pinentry`). The mocks run from bats' directory under `$TMPDIR`, because
+`/dev/shm` is often mounted `noexec`. Setup refuses to start unless `gh` and `gpg` are the mocks
+and they run, and the tests' keyserver is `hkps://keyserver.invalid`, so nothing can ever reach
+GitHub or a real keyserver.
 
 ## Code style
 

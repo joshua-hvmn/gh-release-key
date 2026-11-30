@@ -28,7 +28,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "run as a gh extension, it suggests 'gh release-key' commands" {
-    ext=$TESTROOT/share/gh/extensions/gh-release-key
+    ext=$BATS_TEST_TMPDIR/share/gh/extensions/gh-release-key
     mkdir -p "$ext"
     cp "$REPO_ROOT/gh-release-key" "$REPO_ROOT/VERSION" "$ext/"
     run "$ext/gh-release-key" help
@@ -58,14 +58,14 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 
 @test "config: read, validated, and refused if others can write it" {
     mkdir -p "$XDG_CONFIG_HOME/gh-release-key"
-    printf 'master = %s\nexpire = 6m\n' "$MASTER" >"$XDG_CONFIG_HOME/gh-release-key/config"
+    printf 'master = %s\nexpire = 6m\nkeyserver = hkps://keyserver.invalid\n' "$MASTER" >"$XDG_CONFIG_HOME/gh-release-key/config"
     chmod 600 "$XDG_CONFIG_HOME/gh-release-key/config"
     run gh-release-key list
     [ "$status" -eq 0 ]
     printf 'colour = blue\n' >"$XDG_CONFIG_HOME/gh-release-key/config"
     run gh-release-key list
     [[ "$output" == *"unknown setting 'colour'"* ]]
-    printf 'master = %s\n' "$MASTER" >"$XDG_CONFIG_HOME/gh-release-key/config"
+    printf 'master = %s\nkeyserver = hkps://keyserver.invalid\n' "$MASTER" >"$XDG_CONFIG_HOME/gh-release-key/config"
     chmod 666 "$XDG_CONFIG_HOME/gh-release-key/config"
     run gh-release-key list
     [[ "$output" == *"writable by others"* ]]
@@ -134,7 +134,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     assert_not_log "SECRET-IN-ARGV"
     assert_not_log "$pass"
     assert_not_log "$key_line"
-    run grep -rlF --exclude-dir=gh -- "$pass" "$TESTROOT"
+    run grep -rlF --exclude-dir=gh -- "$pass" "$TESTROOT" "$TESTBIN"
     [ "$status" -eq 1 ]
 }
 
@@ -409,7 +409,10 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     has_local_secret "$hand"
     run gh-release-key rotate tester/proj --yes
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Old subkey   $(fmt() { printf '%s %s' "${1:0:4}" "${1:4:4}"; }; fmt "$hand")"* ]]
+    [[ "$output" == *"Old subkey   $(
+        fmt() { printf '%s %s' "${1:0:4}" "${1:4:4}"; }
+        fmt "$hand"
+    )"* ]]
     [[ "$output" == *"its secret on this machine is deleted"* ]]
     ! has_local_secret "$hand"
     [ "$(notation_of "$(variable tester/proj GPG_FINGERPRINT)")" = "signs-for@joshua-hvmn.github.io=https://github.com/tester/proj" ]
@@ -498,11 +501,11 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     # Replace the master key with one that has a passphrase, unlocked by a
     # pinentry (test/mocks/pinentry) that logs what gpg-agent asks it
     pass='correct horse battery staple'
-    printf '%s' "$pass" >"$TESTROOT/bin/pinentry.pass"
+    printf '%s' "$pass" >"$TESTBIN/pinentry.pass"
     gpgconf --kill gpg-agent
     rm -rf "$GNUPGHOME"
     mkdir -m 700 "$GNUPGHOME"
-    echo "pinentry-program $TESTROOT/bin/pinentry" >"$GNUPGHOME/gpg-agent.conf"
+    echo "pinentry-program $TESTBIN/pinentry" >"$GNUPGHOME/gpg-agent.conf"
     "$REAL_GPG" --batch --pinentry-mode loopback --passphrase "$pass" \
         --quick-gen-key 'Test Master <master@example.com>' ed25519 cert 2y 2>/dev/null
     MASTER=$("$REAL_GPG" --batch --with-colons --list-keys | awk -F: '/^fpr/ { print $10; exit }')
@@ -515,11 +518,11 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     run ci_sign tester/proj
     [ "$status" -eq 0 ]
     # The pinentry was asked, and only about the master key
-    [ -s "$TESTROOT/bin/pinentry.log" ]
-    ! grep -v "ID ${MASTER:24:16}," "$TESTROOT/bin/pinentry.log"
+    [ -s "$TESTBIN/pinentry.log" ]
+    ! grep -v "ID ${MASTER:24:16}," "$TESTBIN/pinentry.log"
     # The master passphrase never reached a command line, GitHub, or a file
     assert_not_log "$pass"
-    run grep -rlF --exclude=pinentry.pass --exclude-dir=gnupg -- "$pass" "$TESTROOT"
+    run grep -rlF --exclude=pinentry.pass --exclude-dir=gnupg -- "$pass" "$TESTROOT" "$TESTBIN"
     [ "$status" -eq 1 ]
 }
 
@@ -542,7 +545,7 @@ workflow_step() {
     w=$(mktemp -d "$TESTROOT/s.XXXXXX")
     echo release >"$w/proj-v1.0.0.tar.gz"
     cd "$w"
-    run env TARBALL=proj-v1.0.0.tar.gz KEYSERVER=hkps://keyserver.ubuntu.com \
+    run env TARBALL=proj-v1.0.0.tar.gz KEYSERVER=hkps://keyserver.invalid \
         GPG_PRIVATE_KEY="$(cat "$e/secrets/GPG_PRIVATE_KEY")" GPG_PASSPHRASE="$(cat "$e/secrets/GPG_PASSPHRASE")" \
         GPG_FINGERPRINT="$(cat "$e/vars/GPG_FINGERPRINT")" bash -e "$TESTROOT/sign.sh"
     [ "$status" -eq 0 ]
@@ -554,7 +557,7 @@ workflow_step() {
 
     # A variable naming some other key fails the step, before anything is published
     rm -f "$w/proj-v1.0.0.tar.gz.sig"
-    run env TARBALL=proj-v1.0.0.tar.gz KEYSERVER=hkps://keyserver.ubuntu.com \
+    run env TARBALL=proj-v1.0.0.tar.gz KEYSERVER=hkps://keyserver.invalid \
         GPG_PRIVATE_KEY="$(cat "$e/secrets/GPG_PRIVATE_KEY")" GPG_PASSPHRASE="$(cat "$e/secrets/GPG_PASSPHRASE")" \
         GPG_FINGERPRINT=0123456789ABCDEF0123456789ABCDEF01234567 bash -e "$TESTROOT/sign.sh"
     [ "$status" -ne 0 ]
