@@ -338,10 +338,21 @@ need_tools() {
     v=$(gpg --version | awk 'NR == 1 { print $NF }')
     [[ $v =~ ^([0-9]+)\.([0-9]+) ]] || die "can't tell gpg's version ($v)"
     ((BASH_REMATCH[1] * 100 + BASH_REMATCH[2] >= 202)) || die "needs GnuPG 2.2 or later (this is $v)"
+    GPG_VERSION=$v
     # Pinentry asks on this terminal, if it's a terminal pinentry
     if [[ -z ${GPG_TTY:-} && -t 0 ]]; then
         GPG_TTY=$(tty)
         export GPG_TTY
+    fi
+}
+
+# binding_preflight: GnuPG 2.3.0 to 2.3.4 read an existing key's keygrip from
+# the terminal itself (tty_get, not --command-fd), so nothing can bind the key
+# gpg-agent made without someone typing it; every other version takes it from
+# a script. Called after the other checks, just before the plan.
+binding_preflight() {
+    if [[ ${GPG_VERSION:-} =~ ^2\.3\.[0-4]$ ]]; then
+        die "GnuPG $GPG_VERSION asks for an existing key's keygrip on the terminal only, so gh-release-key can't bind the key it makes; new and rotate need GnuPG 2.2, or 2.3.5 or later (RHEL 9 has 2.3.3; the other commands work)"
     fi
 }
 
@@ -794,8 +805,10 @@ make_subkey() {
     fi
     grip=$(awk '$1 == "S" && $2 == "KEYGRIP" { print $3; exit }' "$dir/genkey")
     if [[ -z $grip ]]; then
-        # Not every GnuPG reports it: then it's the one key the agent didn't
-        # have before (the lock keeps other runs out; READKEY proves it below)
+        # GnuPG 2.4.0 and earlier don't report it: then it's the one key the
+        # agent didn't have before (the lock keeps other runs out). Either way,
+        # export_tested later proves the bound subkey opens with this run's
+        # random passphrase, which only the key made here can.
         local -a new
         mapfile -t new < <(agent_grips | comm -13 "$dir/before" -)
         ((${#new[@]} == 1)) || die "couldn't tell which key gpg-agent made"
@@ -803,13 +816,6 @@ make_subkey() {
     fi
     [[ $grip =~ ^[0-9A-F]{40}$ ]] || die "gpg-agent didn't say which key it made"
     RB_GRIP=$grip PRESET_GRIP=$grip
-    # The agent holds that keygrip, and it's the public key GENKEY returned
-    # (-a: the key's bytes can include a NUL, which would make grep call it binary)
-    gpg-connect-agent "READKEY $grip" /bye 2>/dev/null | grep -a '^D ' >"$dir/readkey" || true
-    grep -a '^D ' "$dir/genkey" >"$dir/made" || true
-    if [[ ! -s $dir/made || $(sha256sum <"$dir/made") != "$(sha256sum <"$dir/readkey")" ]]; then
-        die "gpg-agent's key $grip isn't the one it just made"
-    fi
 
     step "Binding it to your master key (your pinentry may ask for the master key's passphrase)"
     # shellcheck disable=SC2034 # read by gpg_edit
@@ -924,6 +930,7 @@ $outside
 Delete them (Settings -> Secrets and variables -> Actions) first."
     ((${#ENV_BRANCHES[@]} == 0)) ||
         die "the $ENVIRONMENT environment lets branches deploy (${ENV_BRANCHES[*]}); remove those rules first"
+    binding_preflight
 
     plan_header "$CMD new $REPO"
     say "  New subkey   ed25519, sign only, expires in $EXPIRE ($(expire_days "$EXPIRE") days)"
@@ -1016,6 +1023,7 @@ Delete them first."
     ((${#ENV_BRANCHES[@]} == 0)) ||
         die "the $ENVIRONMENT environment lets branches deploy (${ENV_BRANCHES[*]}); remove those rules first"
 
+    binding_preflight
     local old=$CUR_FPR oi
     oi=$(sk_index "$old")
     plan_header "$CMD rotate $REPO"

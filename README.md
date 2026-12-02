@@ -39,8 +39,8 @@ master key, and each subkey's signed binding says which repository it signs for.
 3. **Has gpg-agent generate the key, already protected** by a random passphrase
    (`gpg --gen-random`). The passphrase reaches the agent on a pipe, never as an argument, so
    it's never in `ps`, `/proc`, your shell history or a file. The new key is never unprotected,
-   anywhere. The agent names the key it made, and gh-release-key checks that the agent holds
-   exactly that public key, and later that the subkey it bound is that key.
+   anywhere. The agent names the key it made (or, on GnuPG that doesn't, it's the one new key
+   in the agent), and the subkey bound must have that keygrip.
 4. **Binds it to your master key** as a sign-only subkey, with the repository in the binding
    signature. Your pinentry asks for the master key's passphrase (up to twice); gh-release-key never
    sees it. The result is checked, not assumed: sign-only, expiring, bound to that repository.
@@ -61,7 +61,10 @@ undone (a published key can be revoked, never removed), so it comes last.
 
 - Linux, with a tmpfs to work in (`$XDG_RUNTIME_DIR`, or `/dev/shm`). Keys are never tested on
   a disk; with no tmpfs, gh-release-key refuses.
-- Bash 4.4 or later, GnuPG 2.2 or later, GNU coreutils and awk, `flock` (util-linux)
+- Bash 4.4 or later, GNU coreutils and awk, `flock` (util-linux)
+- GnuPG 2.2 or later. GnuPG 2.3.0 to 2.3.4 (RHEL 9 has 2.3.3) read an existing key's keygrip
+  from the terminal only, so `new` and `rotate` can't bind a key there and refuse to start; the
+  other commands work
 - [`gh`](https://cli.github.com), logged in (`gh auth login`) as an admin of the repository
 - A master key that can certify. If you don't have one:
   `gpg --quick-gen-key 'Your Name <you@example.com>' ed25519 cert 2y`
@@ -181,7 +184,7 @@ steps marked `CHANGE`. Whatever you use, the job that signs should:
   `check` warns 90 days ahead.
 - **A lost CI passphrase** doesn't matter: nobody needs to know it. `rotate` makes a new key.
 - **A leak, or a repository you retire:** `gh release-key revoke owner/repo --reason compromised
-  --remove-secrets`. Pick the reason that's true; it's published, and it's how people judge the
+--remove-secrets`. Pick the reason that's true; it's published, and it's how people judge the
   releases the key already signed. gpg still reports those as good signatures from a revoked
   key. Stricter tools (makepkg, Sequoia) reject them, so plan to re-sign or re-release AUR
   packages.

@@ -99,6 +99,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 # --- new ------------------------------------------------------------------------
 
 @test "new: a sign-only subkey, bound to the repository, that CI can use, and no copy here" {
+    requires_binding
     run --separate-stderr gh-release-key new tester/proj --yes --expire 6m
     [ "$status" -eq 0 ]
     [ "$(subkey_count)" -eq 1 ]
@@ -133,6 +134,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: secrets never travel in arguments or land in a file outside GitHub's store" {
+    requires_binding
     gh-release-key new tester/proj --yes
     pass=$(secret tester/proj GPG_PASSPHRASE)
     key_line=$(sed -n 3p "$(env_dir tester/proj)/secrets/GPG_PRIVATE_KEY")
@@ -144,6 +146,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: xtrace is turned off, so even bash -x prints no secret" {
+    requires_binding
     run --separate-stderr bash -x "$REPO_ROOT/gh-release-key" new tester/proj --yes
     [ "$status" -eq 0 ]
     [[ "$stderr" == *"turned off xtrace"* ]]
@@ -152,6 +155,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: the environment gets a reviewer, no admin bypass, and only tags deploy" {
+    requires_binding
     gh-release-key new tester/proj --yes --tag-pattern 'v[0-9]*'
     e=$(env_dir tester/proj)
     [ "$(jq -c '.protection_rules[0].reviewers' "$e/env.json")" = '[{"type":"User","reviewer":{"id":1001,"login":"tester"}}]' ]
@@ -161,6 +165,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: keeps an environment's existing reviewers" {
+    requires_binding
     e=$(env_dir tester/proj)
     mkdir -p "$e"
     echo '{"name":"release","can_admins_bypass":true,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"Team","reviewer":{"id":77,"slug":"maintainers"}}]}],"deployment_branch_policy":null}' >"$e/env.json"
@@ -170,6 +175,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: refuses a repository that already has a key, or GPG secrets outside the environment" {
+    requires_binding
     gh-release-key new tester/proj --yes
     run gh-release-key new tester/proj --yes
     [ "$status" -eq 1 ]
@@ -198,6 +204,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: asks first, and without a terminal (or a yes) changes nothing" {
+    requires_binding
     run setsid -w gh-release-key new tester/proj </dev/null
     [ "$status" -eq 1 ]
     [[ "$output" == *"nothing was changed"* ]]
@@ -206,6 +213,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: GitHub refusing a secret undoes everything; nothing is published" {
+    requires_binding
     touch "$MOCK_GH/fail/secret-set"
     run gh-release-key new tester/proj --yes
     [ "$status" -eq 1 ]
@@ -220,6 +228,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new: the keyserver refusing undoes everything, including GitHub's secrets" {
+    requires_binding
     touch "$MOCK_KS/fail"
     run gh-release-key new tester/proj --yes
     [ "$status" -eq 1 ]
@@ -242,6 +251,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "reading waits for a run that's changing keys, rather than reading halfway through" {
+    requires_binding
     gh-release-key new tester/proj --yes
     flock "$GNUPGHOME/gh-release-key.lock" sleep 3 &
     sleep 0.5
@@ -253,6 +263,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "new --dry-run: every check, the plan, and nothing else" {
+    requires_binding
     run gh-release-key new tester/proj --dry-run
     [ "$status" -eq 0 ]
     [[ "$output" == *"New subkey"* ]]
@@ -275,7 +286,33 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [ "$(subkey_count)" -eq 0 ]
 }
 
+@test "on GnuPG 2.3.0 to 2.3.4, new and rotate refuse before changing anything, and say why" {
+    # A repository with a key made by hand, for rotate
+    "$REAL_GPG" --batch --passphrase '' --quick-add-key "$MASTER" ed25519 sign 1y 2>/dev/null
+    e=$(env_dir tester/proj)
+    mkdir -p "$e/vars" "$e/secrets"
+    echo '{"name":"release","can_admins_bypass":false,"protection_rules":[],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' >"$e/env.json"
+    newest_subkey >"$e/vars/GPG_FINGERPRINT"
+    before=$(subkey_count)
+    for cmd in "new tester/other" "rotate tester/proj"; do
+        gh_repo tester/other
+        # shellcheck disable=SC2086 # the command and its argument
+        MOCK_GPG_VERSION=2.3.3 run gh-release-key $cmd --yes
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"GnuPG 2.3.3 asks for an existing key's keygrip on the terminal only"* ]]
+        [[ "$output" != *"Master key"* ]] # before the plan
+    done
+    [ "$(subkey_count)" -eq "$before" ]
+    assert_not_log "gh secret set"
+    # 2.3.5 can, and so can 2.2
+    MOCK_GPG_VERSION=2.3.5 run gh-release-key new tester/other --dry-run
+    [[ "$output" == *"Dry run: nothing was changed."* ]]
+    MOCK_GPG_VERSION=2.2.40 run gh-release-key new tester/other --dry-run
+    [[ "$output" == *"Dry run: nothing was changed."* ]]
+}
+
 @test "new: no tmpfs to work in, no key" {
+    requires_binding
     disk=$BATS_TEST_TMPDIR
     [[ "$(stat -f -c %T "$disk")" != tmpfs ]] || skip "no disk-backed directory here to try"
     GH_RELEASE_KEY_SCRATCH=$disk run gh-release-key new tester/proj --yes
@@ -287,6 +324,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 # --- list, check, snippet -------------------------------------------------------
 
 @test "list: subkeys and the repositories they sign for" {
+    requires_binding
     gh-release-key new tester/proj --yes
     "$REAL_GPG" --batch --passphrase '' --quick-add-key "$MASTER" ed25519 sign 1y 2>/dev/null
     run gh-release-key list
@@ -297,6 +335,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "check: a fresh repository passes" {
+    requires_binding
     gh-release-key new tester/proj --yes
     run gh-release-key check tester/proj
     [ "$status" -eq 0 ]
@@ -308,6 +347,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "check: a fingerprint written by hand, with spaces and in lower case, is the same key" {
+    requires_binding
     gh-release-key new tester/proj --yes
     fpr=$(newest_subkey)
     e=$(env_dir tester/proj)
@@ -318,6 +358,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "check: finds weakened protections, a wrong variable and leaked secrets" {
+    requires_binding
     gh-release-key new tester/proj --yes
     e=$(env_dir tester/proj)
     jq '.can_admins_bypass = true | .protection_rules = []' "$e/env.json" >"$e/x" && mv "$e/x" "$e/env.json"
@@ -335,6 +376,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "check: an expiry the keyserver doesn't have yet, and a key made outside gh-release-key" {
+    requires_binding
     gh-release-key new tester/proj --yes
     fpr=$(newest_subkey)
     "$REAL_GPG" --batch --quick-set-expire "$MASTER" 2y "$fpr" 2>/dev/null # not published
@@ -358,6 +400,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "snippet: the README and PKGBUILD lines" {
+    requires_binding
     gh-release-key new tester/proj --yes
     fpr=$(newest_subkey)
     run gh-release-key snippet tester/proj
@@ -371,6 +414,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 # --- extend, rotate, revoke -----------------------------------------------------
 
 @test "extend: a later expiry, published, and still bound to the repository" {
+    requires_binding
     gh-release-key new tester/proj --yes --expire 30d
     fpr=$(newest_subkey)
     run gh-release-key extend tester/proj --yes --expire 2y
@@ -385,6 +429,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "rotate: a new key in GitHub; the old one left to expire, or revoked" {
+    requires_binding
     gh-release-key new tester/proj --yes
     old=$(newest_subkey)
     run gh-release-key rotate tester/proj --yes
@@ -406,6 +451,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "rotate: a repository set up by hand gets a bound key" {
+    requires_binding
     "$REAL_GPG" --batch --passphrase '' --quick-add-key "$MASTER" ed25519 sign 1y 2>/dev/null
     hand=$(newest_subkey)
     gh-release-key new tester/proj --yes # makes the environment
@@ -421,6 +467,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "revoke --remove-secrets leaves an environment alone that signs with another key" {
+    requires_binding
     gh-release-key new tester/proj --yes
     old=$(newest_subkey)
     gh-release-key rotate tester/proj --yes
@@ -442,6 +489,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 }
 
 @test "revoke: needs a reason, then revokes, publishes, and can remove the secrets" {
+    requires_binding
     gh-release-key new tester/proj --yes
     fpr=$(newest_subkey)
     run gh-release-key revoke tester/proj --yes
@@ -459,6 +507,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 # --- verify ---------------------------------------------------------------------
 
 @test "verify: a release signed by the repository's subkey passes; another repository's doesn't" {
+    requires_binding
     gh-release-key new tester/proj --yes
     gh_repo tester/other
     gh-release-key new tester/other --yes
@@ -500,6 +549,7 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
 # --- a master key with a passphrase -------------------------------------------
 
 @test "a protected master key: its passphrase goes only to the pinentry, never to gh-release-key" {
+    requires_binding
     # Replace the master key with one that has a passphrase, unlocked by a
     # pinentry (test/mocks/pinentry) that logs what gpg-agent asks it
     pass='correct horse battery staple'
@@ -540,6 +590,7 @@ workflow_step() {
 }
 
 @test "the example workflow's Sign step signs with what new uploaded, and checks it" {
+    requires_binding
     gh-release-key new tester/proj --yes
     e=$(env_dir tester/proj)
     workflow_step Sign >"$TESTROOT/sign.sh"

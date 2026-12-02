@@ -15,8 +15,10 @@ First release.
   keyserver's copy and the environment's protections), `list`, `snippet`, `verify` (for users:
   the signature, and that its subkey signs for that repository) and `init`.
 - `--dry-run`: every check and the plan, then stop.
-- The bound subkey is proved to be the key gpg-agent made (its reported keygrip, `READKEY`, and
-  the binding's keygrip), and gpg's menus are answered by entry text, not number.
+- The bound subkey is proved to be the key gpg-agent made (its keygrip, and that it opens with
+  this run's random passphrase), and gpg's menus are answered by entry text, not number.
+- `new` and `rotate` refuse on GnuPG 2.3.0 to 2.3.4, which read an existing key's keygrip from
+  the terminal only.
 - A lock in gpg's home: one run changes keys at a time; reads wait for it.
 - Refuses a gpg-agent with `ignore-cache-for-signing` (which would ask for a passphrase nobody
   knows), and checks a smartcard master key's card is inserted.

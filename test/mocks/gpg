@@ -7,6 +7,11 @@
 #   $MOCK_KS/fail    present: the keyserver refuses everything
 
 echo "gpg $*" >>"$MOCK_LOG"
+#   $MOCK_GPG_VERSION   set: --version reports that version (for the version checks)
+if [[ -n ${MOCK_GPG_VERSION:-} && $* == --version ]]; then
+    echo "gpg (GnuPG) $MOCK_GPG_VERSION"
+    exit 0
+fi
 op='' keys=() after=0
 for a; do
     if ((after)); then

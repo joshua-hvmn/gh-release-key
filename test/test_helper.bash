@@ -76,6 +76,17 @@ gh_repo() {
 gh_dir() { printf '%s/repos/%s' "$MOCK_GH" "${1,,}"; }
 env_dir() { printf '%s/env/%s' "$(gh_dir "$1")" "${2:-release}"; }
 
+## Skip a test that needs new or rotate to bind a key: GnuPG 2.3.0 to 2.3.4
+## can't (they read an existing key's keygrip from the terminal only), and
+## gh-release-key refuses there (tested on every version with a faked one)
+requires_binding() {
+    local v
+    v=$("$REAL_GPG" --version | awk 'NR == 1 { print $NF }')
+    if [[ $v =~ ^2\.3\.[0-4]$ ]]; then
+        skip "GnuPG $v can't bind an existing key from a script"
+    fi
+}
+
 ## The master key's subkeys: "fpr validity caps notation" lines
 subkeys() {
     "$REAL_GPG" --batch --with-colons --fixed-list-mode --list-options show-notations --list-sigs "$MASTER" |
