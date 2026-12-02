@@ -61,6 +61,17 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [ ! -e "$(env_dir tester/proj)" ]
 }
 
+@test "github.com only: another GH_HOST is refused, and every gh call names github.com" {
+    run env GH_HOST=ghe.example.com gh-release-key new tester/proj --yes
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"works with github.com only (GH_HOST is ghe.example.com)"* ]]
+    run ! grep -q '^gh ' "$MOCK_LOG"
+    # With GH_HOST unset, gh could pick a host itself; it's pinned (teardown
+    # checks every call, in every test)
+    run gh-release-key check tester/proj
+    grep -q '^gh api repos/tester/proj ' "$MOCK_LOG"
+}
+
 @test "config: read, validated, and refused if others can write it" {
     mkdir -p "$XDG_CONFIG_HOME/gh-release-key"
     printf 'master = %s\nexpire = 6m\nkeyserver = hkps://keyserver.invalid\n' "$MASTER" >"$XDG_CONFIG_HOME/gh-release-key/config"
@@ -164,14 +175,16 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [ "$(jq -c .branch_policies "$e/policies.json")" = '[{"name":"v[0-9]*","type":"tag"}]' ]
 }
 
-@test "new: keeps an environment's existing reviewers" {
+@test "new: keeps an environment's existing reviewers and wait timer" {
     requires_binding
     e=$(env_dir tester/proj)
     mkdir -p "$e"
-    echo '{"name":"release","can_admins_bypass":true,"protection_rules":[{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"Team","reviewer":{"id":77,"slug":"maintainers"}}]}],"deployment_branch_policy":null}' >"$e/env.json"
+    echo '{"name":"release","can_admins_bypass":true,"protection_rules":[{"type":"wait_timer","wait_timer":30},{"type":"required_reviewers","prevent_self_review":true,"reviewers":[{"type":"Team","reviewer":{"id":77,"slug":"maintainers"}}]}],"deployment_branch_policy":null}' >"$e/env.json"
     gh-release-key new tester/proj --yes
-    [ "$(jq -c '[.protection_rules[0].reviewers[] | {type, id: .reviewer.id}]' "$e/env.json")" = '[{"type":"Team","id":77}]' ]
-    [ "$(jq .protection_rules[0].prevent_self_review "$e/env.json")" = true ]
+    reviewers='.protection_rules[] | select(.type == "required_reviewers")'
+    [ "$(jq -c "[$reviewers | .reviewers[] | {type, id: .reviewer.id}]" "$e/env.json")" = '[{"type":"Team","id":77}]' ]
+    [ "$(jq "$reviewers | .prevent_self_review" "$e/env.json")" = true ]
+    [ "$(jq '.protection_rules[] | select(.type == "wait_timer") | .wait_timer' "$e/env.json")" = 30 ]
 }
 
 @test "new: refuses a repository that already has a key, or GPG secrets outside the environment" {
@@ -275,6 +288,16 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     gh_repo tester/theirs noadmin
     run gh-release-key new tester/theirs --dry-run
     [ "$status" -eq 1 ]
+}
+
+@test "the plan says when the master key would expire before the subkey" {
+    requires_binding
+    run gh-release-key new tester/proj --dry-run --expire 3y # the master key has 2 years
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"your master key expires first"*"gpg --quick-set-expire $MASTER 2y"* ]]
+    run gh-release-key new tester/proj --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"expires first"* ]]
 }
 
 @test "new: refuses a gpg-agent that won't use its cache for signing" {
@@ -409,6 +432,11 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [[ "$output" == *"${fpr:0:4} ${fpr:4:4}"*"${fpr:20:4}"* ]]
     [[ "$output" == *"validpgpkeys=('$MASTER')"* ]]
     [[ "$output" == *"signs-for@joshua-hvmn.github.io=https://github.com/tester/proj"* ]]
+    # The gpg command it gives readers does show the notation
+    cmd=$(grep '^gpg --list-options' <<<"$output")
+    read -ra words <<<"${cmd#gpg }"
+    run "$REAL_GPG" --batch "${words[@]}"
+    [[ "$output" == *"Signature notation: signs-for@joshua-hvmn.github.io=https://github.com/tester/proj"* ]]
 }
 
 # --- extend, rotate, revoke -----------------------------------------------------
@@ -424,6 +452,10 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     ks=$(GNUPGHOME=$MOCK_KS "$REAL_GPG" --batch --with-colons --list-keys "$MASTER" | awk -F: '$1 == "sub" { print $7 }')
     [ "$ks" = "$exp" ]
     [ "$(notation_of "$fpr")" = "signs-for@joshua-hvmn.github.io=https://github.com/tester/proj" ]
+    # CI, which merges the published key (and so its new binding) into the
+    # secret's, still signs
+    run ci_sign tester/proj
+    [[ "$output" == "[GNUPG:] VALIDSIG $fpr "* ]]
     run gh-release-key check tester/proj
     [ "$status" -eq 0 ]
 }
@@ -464,6 +496,59 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     [[ "$output" == *"its secret on this machine is deleted"* ]]
     run ! has_local_secret "$hand"
     [ "$(notation_of "$(variable tester/proj GPG_FINGERPRINT)")" = "signs-for@joshua-hvmn.github.io=https://github.com/tester/proj" ]
+}
+
+@test "rotate: GitHub refusing the new secrets, after publishing, says what that leaves" {
+    requires_binding
+    gh-release-key new tester/proj --yes
+    old=$(newest_subkey)
+    touch "$MOCK_GH/fail/secret-set"
+    run gh-release-key rotate tester/proj --yes
+    [ "$status" -eq 1 ]
+    new=$(newest_subkey)
+    [ "$new" != "$old" ]
+    [[ "$output" == *"GitHub refused the new secrets"* ]]
+    [[ "$output" == *"may now be part old, part new"*"Run 'gh-release-key rotate tester/proj' again"* ]]
+    # Published, so not undone; but no copy of it here
+    GNUPGHOME=$MOCK_KS "$REAL_GPG" --batch --with-colons --list-keys "$MASTER" | grep -q ":$new:"
+    run ! has_local_secret "$new"
+    [ "$(variable tester/proj GPG_FINGERPRINT)" = "$old" ]
+    # and running it again, as told, finishes the job
+    rm "$MOCK_GH/fail/secret-set"
+    run gh-release-key rotate tester/proj --yes
+    [ "$status" -eq 0 ]
+    run ci_sign tester/proj
+    [[ "$output" == "[GNUPG:] VALIDSIG $(newest_subkey) "* ]]
+}
+
+@test "an environment whose variable names the master key: check says so, rotate says what to do" {
+    requires_binding
+    gh-release-key new tester/proj --yes
+    echo "$MASTER" >"$(env_dir tester/proj)/vars/GPG_FINGERPRINT"
+    run gh-release-key check tester/proj
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL  GPG_FINGERPRINT is the master key's fingerprint"* ]]
+    run gh-release-key rotate tester/proj --yes
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"is your master key's fingerprint"*"gh variable set GPG_FINGERPRINT --env release --repo tester/proj"* ]]
+    [ "$(subkey_count)" -eq 1 ]
+}
+
+@test "repository secrets that can't be listed aren't taken for none" {
+    requires_binding
+    gh-release-key new tester/proj --yes
+    touch "$MOCK_GH/fail/repo-secrets"
+    run gh-release-key check tester/proj
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL  couldn't list the repository's secrets"* ]]
+    run gh-release-key rotate tester/proj --yes
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"couldn't list tester/proj's repository secrets"* ]]
+    gh_repo tester/two
+    run gh-release-key new tester/two --yes
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"couldn't list tester/two's repository secrets"* ]]
+    [ "$(subkey_count)" -eq 1 ]
 }
 
 @test "revoke --remove-secrets leaves an environment alone that signs with another key" {

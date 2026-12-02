@@ -23,6 +23,11 @@ First release.
 - Refuses a gpg-agent with `ignore-cache-for-signing` (which would ask for a passphrase nobody
   knows), and checks a smartcard master key's card is inserted.
 - `rotate` deletes the replaced subkey's secret from this machine, if it was there.
+- An environment's existing reviewers and wait timer are kept; a repository whose secrets can't
+  be listed is refused (and fails `check`) rather than taken for one with none.
+- github.com only: every `gh` call goes there, and a `GH_HOST` naming another host is refused.
+- A `signs-for` notation is believed only in a binding signature gpg has verified.
+- The plan says when your master key would expire before the subkey.
 - `docs/notation.md`: the `signs-for` notation, specified.
 - `examples/release.yml`: a two-job release workflow that signs with the key, after approval,
   in a job that never runs the repository's code.

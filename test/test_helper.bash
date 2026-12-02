@@ -14,7 +14,7 @@ setup_env() {
     mkdir -p "$GNUPGHOME" "$MOCK_KS" "$MOCK_GH/fail" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$HOME" "$TESTBIN"
     chmod 700 "$GNUPGHOME" "$MOCK_KS" "$XDG_RUNTIME_DIR"
     : >"$MOCK_LOG"
-    unset GPG_TTY NO_COLOR GH_RELEASE_KEY_SCRATCH
+    unset GPG_TTY NO_COLOR GH_RELEASE_KEY_SCRATCH GH_HOST
 
     REAL_GPG=$(command -v gpg)
     export REAL_GPG
@@ -59,11 +59,18 @@ mocks_in_charge() {
 }
 
 teardown_env() {
-    local d
+    local d rc=0
+    # Every test also checks that each gh call was for github.com
+    if grep -q 'WRONG HOST' "$MOCK_LOG" 2>/dev/null; then
+        grep 'WRONG HOST' "$MOCK_LOG" >&3
+        rc=1
+    fi
     for d in "$GNUPGHOME" "$MOCK_KS" "$TESTROOT"/s.* "$XDG_RUNTIME_DIR"/gh-release-key.*; do
         [[ -d $d ]] && GNUPGHOME=$d gpgconf --kill all >/dev/null 2>&1
     done
+    cd / # a test may have left bats in a directory that's about to go
     rm -rf "$TESTROOT"
+    return "$rc"
 }
 
 ## A GitHub repository you can see (admin unless told "noadmin")

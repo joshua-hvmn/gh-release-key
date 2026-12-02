@@ -47,14 +47,17 @@ any other project of the same author.
 With GnuPG:
 
 ```sh
-gpg --list-options show-notations --list-keys <primary key>
-# under the subkey: Signature notation: signs-for@joshua-hvmn.github.io=https://github.com/owner/repo
+gpg --list-options show-notations --check-sigs <primary key>
+# under the subkey, below its "sig!" (a good signature, checked):
+#   Signature notation: signs-for@joshua-hvmn.github.io=https://github.com/owner/repo
 ```
 
 Machine-readably, the subpacket appears in `gpg --with-colons --list-options
-show-sig-subpackets=20 --list-sigs <primary key>` as an `spk:20:` record after the subkey's
+show-sig-subpackets=20 --check-sigs <primary key>` as an `spk:20:` record after the subkey's
 binding signature (`sig` with class `18x`): 4 bytes of flags, 2 of name length, 2 of value
-length, then the name and the value, with bytes gpg can't print percent-escaped.
+length, then the name and the value, with bytes gpg can't print percent-escaped. Believe it
+only after a signature gpg has verified (`sig:!:`): `--list-sigs` shows signatures without
+checking them.
 
 Or with gh-release-key: `gh release-key verify owner/repo <file> --master <primary key>`.
 
