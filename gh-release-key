@@ -797,8 +797,11 @@ make_subkey() {
     agent_grips >"$dir/before"
     # --inq-passwd: the passphrase comes from us, not a pinentry. --preset: the
     # agent caches it for the binding's back-signature (cleared on exit).
+    # "comp" is what gpg itself asks for: the point in OpenPGP's 0x40-prefixed
+    # form. Without it, GnuPG 2.2 computes another keygrip for the key whenever
+    # its first byte has the high bit set (half of all keys), and can't sign.
     printf '/let P %s\n/definq NEWPASSWD P\n/let K %s\n/definq KEYPARAM K\nGENKEY --inq-passwd --preset\n/bye\n' \
-        "$1" '(genkey(ecc(curve Ed25519)(flags eddsa)))' | gpg-connect-agent >"$dir/genkey" 2>&1 ||
+        "$1" '(genkey(ecc(curve Ed25519)(flags eddsa comp)))' | gpg-connect-agent >"$dir/genkey" 2>&1 ||
         die "gpg-agent couldn't make a key"
     if grep -qa '^ERR' "$dir/genkey"; then
         die "gpg-agent couldn't make a key: $(grep -a '^ERR' "$dir/genkey")"
