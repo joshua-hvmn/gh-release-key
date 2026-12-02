@@ -62,9 +62,10 @@ jobs:
       - name: Install check
         run: make installcheck
 
-  # RHEL 9's GnuPG 2.3, the one widely shipped 2.3 (the prompt-driven paths
-  # are what differ between versions). bats isn't packaged there, so it's
-  # installed from a tag pinned by its commit.
+  # RHEL 9's GnuPG 2.3.3, the one widely shipped 2.3. It reads an existing
+  # key's keygrip from the terminal only, so new and rotate refuse there and
+  # the tests that need them skip; this job checks the rest, and the refusal.
+  # bats isn't packaged there, so it's installed from a tag pinned by its commit.
   gnupg-2-3:
     name: Test (rockylinux 9, GnuPG 2.3)
     runs-on: ubuntu-latest

@@ -7,6 +7,11 @@
 #   $MOCK_KS/fail    present: the keyserver refuses everything
 
 echo "gpg $*" >>"$MOCK_LOG"
+#   $MOCK_GPG_VERSION   set: --version reports that version (for the version checks)
+if [[ -n ${MOCK_GPG_VERSION:-} && $* == --version ]]; then
+    echo "gpg (GnuPG) $MOCK_GPG_VERSION"
+    exit 0
+fi
 op='' keys=() after=0
 for a; do
     if ((after)); then
@@ -18,7 +23,18 @@ for a; do
     --recv-keys) op=recv after=1 ;;
     esac
 done
-[[ -n $op ]] || exec "$REAL_GPG" "$@"
+if [[ -z $op ]]; then
+    # Anything else that would reach a keyserver is refused, never passed on
+    for a; do
+        case $a in
+        --search-keys | --refresh-keys | --fetch-keys | --locate-keys | --locate-external-keys | --auto-key-locate*)
+            echo "mock gpg: $a would reach a real keyserver; refused" >&2
+            exit 64
+            ;;
+        esac
+    done
+    exec "$REAL_GPG" "$@"
+fi
 
 if [[ -e $MOCK_KS/fail ]]; then
     echo "gpg: keyserver send failed: Connection refused" >&2

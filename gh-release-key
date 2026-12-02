@@ -54,10 +54,9 @@ fi
 say() { printf '%s\n' "$*" >&2; }
 step() { printf '%s==>%s %s\n' "$C_B" "$C_0" "$*" >&2; }
 warn() { printf '%s%s: %s%s\n' "$C_YEL" "$PROG" "$*" "$C_0" >&2; }
-AFTER_PUBLISH='' # what a failure means, once something's published
+AFTER_PUBLISH='' # what a failure means, once something's published (said on exit)
 die() {
     printf '%s%s: %s%s\n' "$C_RED" "$PROG" "$*" "$C_0" >&2
-    [[ -z $AFTER_PUBLISH ]] || printf '%s%s: %s%s\n' "$C_YEL" "$PROG" "$AFTER_PUBLISH" "$C_0" >&2
     exit 1
 }
 
@@ -276,6 +275,8 @@ on_exit() {
     trap - EXIT
     set +e
     ((rc == 0)) || rollback
+    # However it stopped: an error, Ctrl-C, or a failure nothing expected
+    ((rc == 0)) || [[ -z $AFTER_PUBLISH ]] || warn "$AFTER_PUBLISH"
     if [[ -n $PRESET_GRIP ]]; then
         gpg-connect-agent "CLEAR_PASSPHRASE --mode=normal $PRESET_GRIP" /bye >/dev/null 2>&1 || true
     fi
@@ -331,17 +332,28 @@ take_lock() {
 
 need_tools() {
     local t
-    for t in gpg gpg-connect-agent gpgconf "$@"; do
+    for t in gpg gpg-connect-agent gpgconf awk sed grep stat mktemp mkfifo date tr paste sort comm sha256sum dirname "$@"; do
         command -v "$t" >/dev/null 2>&1 || die "$t not found"
     done
     local v
     v=$(gpg --version | awk 'NR == 1 { print $NF }')
     [[ $v =~ ^([0-9]+)\.([0-9]+) ]] || die "can't tell gpg's version ($v)"
     ((BASH_REMATCH[1] * 100 + BASH_REMATCH[2] >= 202)) || die "needs GnuPG 2.2 or later (this is $v)"
+    GPG_VERSION=$v
     # Pinentry asks on this terminal, if it's a terminal pinentry
     if [[ -z ${GPG_TTY:-} && -t 0 ]]; then
         GPG_TTY=$(tty)
         export GPG_TTY
+    fi
+}
+
+# binding_preflight: GnuPG 2.3.0 to 2.3.4 read an existing key's keygrip from
+# the terminal itself (tty_get, not --command-fd), so nothing can bind the key
+# gpg-agent made without someone typing it; every other version takes it from
+# a script. Called after the other checks, just before the plan.
+binding_preflight() {
+    if [[ ${GPG_VERSION:-} =~ ^2\.3\.[0-4]$ ]]; then
+        die "GnuPG $GPG_VERSION asks for an existing key's keygrip on the terminal only, so gh-release-key can't bind the key it makes; new and rotate need GnuPG 2.2, or 2.3.5 or later (RHEL 9 has 2.3.3; the other commands work)"
     fi
 }
 
@@ -551,8 +563,10 @@ read_subkeys() {
             if ((in_sub)) && [[ -z ${SK_FPR[i]} ]]; then SK_FPR[i]=${f[9]:-}; fi
             ;;
         sig)
+            # A binding signature gpg has just verified ("!"), never only one
+            # that's present: the notation is believed because the master key made it
             in_bind=0
-            if ((in_sub)) && [[ ${f[10]:-} == 18x ]]; then in_bind=1; fi
+            if ((in_sub)) && [[ ${f[1]:-} == '!' && ${f[10]:-} == 18x ]]; then in_bind=1; fi
             ;;
         rev) in_bind=0 ;;
         spk)
@@ -565,7 +579,7 @@ read_subkeys() {
         pub | uid | uat) in_sub=0 in_bind=0 ;;
         esac
     done < <(gpgh "$home" --with-colons --fixed-list-mode --list-options show-sig-subpackets=20 \
-        --list-sigs "$MASTER" 2>/dev/null)
+        --check-sigs "$MASTER" 2>/dev/null)
     return 0
 }
 
@@ -629,10 +643,16 @@ fetch_published() {
 
 # --- GitHub -----------------------------------------------------------------
 
-# gh_api_get <endpoint> <jq>: the result, or fails with status 4 on a 404
+# gh_api_get [--paginate] <endpoint> <jq>: the result, or fails with status 4
+# on a 404. Lists need --paginate: GitHub returns 30 items a page.
 gh_api_get() {
     local out
-    if out=$(gh api "$1" --jq "$2" 2>&1); then
+    local -a page=()
+    if [[ $1 == --paginate ]]; then
+        page=(--paginate)
+        shift
+    fi
+    if out=$(gh api "${page[@]}" "$1" --jq "$2" 2>&1); then
         [[ -n $out ]] && printf '%s\n' "$out"
         return 0
     fi
@@ -644,6 +664,13 @@ gh_api_get() {
 # Sets REPO, ME_ID, ME_LOGIN.
 github() {
     command -v gh >/dev/null 2>&1 || die "gh (GitHub CLI) not found"
+    # Bindings name https://github.com/<repo>, so every gh call goes to
+    # github.com: not to a GitHub Enterprise host from GH_HOST, nor one gh
+    # would take from the current directory's git remote
+    [[ -z ${GH_HOST:-} || $GH_HOST == github.com ]] ||
+        die "gh-release-key works with github.com only (GH_HOST is $GH_HOST)"
+    export GH_HOST=github.com
+    unset GH_DEBUG # would mix gh's debug log into the answers parsed here
     gh auth status --hostname github.com >/dev/null 2>&1 || die "gh isn't logged in (gh auth login)"
     local out admin rc=0
     out=$(gh_api_get "repos/$1" '"\(.full_name) \(.permissions.admin)"') || rc=$?
@@ -658,15 +685,17 @@ github() {
 
 # env_read: the environment's protections, into ENV_EXISTS, ENV_BYPASS,
 # ENV_POLICY (none, protected, custom), ENV_SELFREVIEW, ENV_REVIEWERS ("type id
-# name" lines), ENV_TAGS and ENV_BRANCHES (deployment rules), ENV_SECRETS,
-# ENV_VAR (GPG_FINGERPRINT's value, or empty)
+# name" lines), ENV_WAIT (its wait timer, in minutes), ENV_TAGS and
+# ENV_BRANCHES (deployment rules), ENV_SECRETS, ENV_VAR (GPG_FINGERPRINT's
+# value, or empty)
 env_read() {
     local base="repos/$REPO/environments/$ENVIRONMENT" out line rc=0
-    ENV_EXISTS=1 ENV_BYPASS='' ENV_POLICY='' ENV_SELFREVIEW='' ENV_VAR='' ENV_FPR=''
+    ENV_EXISTS=1 ENV_BYPASS='' ENV_POLICY='' ENV_SELFREVIEW='' ENV_WAIT=0 ENV_VAR='' ENV_FPR=''
     ENV_REVIEWERS=() ENV_TAGS=() ENV_BRANCHES=() ENV_SECRETS=()
     out=$(gh_api_get "$base" '"bypass \(.can_admins_bypass)",
         "policy \(if .deployment_branch_policy == null then "none"
                   elif .deployment_branch_policy.protected_branches then "protected" else "custom" end)",
+        (.protection_rules[]? | select(.type == "wait_timer") | "wait \(.wait_timer)"),
         (.protection_rules[]? | select(.type == "required_reviewers") |
             "selfreview \(.prevent_self_review)",
             (.reviewers[]? | "reviewer \(.type) \(.reviewer.id) \(.reviewer.login // .reviewer.slug // "?")"))') || rc=$?
@@ -680,16 +709,17 @@ env_read() {
         'policy '*) ENV_POLICY=${line#policy } ;;
         'selfreview '*) ENV_SELFREVIEW=${line#selfreview } ;;
         'reviewer '*) ENV_REVIEWERS+=("${line#reviewer }") ;;
+        'wait '*) if [[ ${line#wait } =~ ^[0-9]{1,5}$ ]]; then ENV_WAIT=${line#wait }; fi ;;
         esac
     done <<<"$out"
     if [[ $ENV_POLICY == custom ]]; then
-        out=$(gh_api_get "$base/deployment-branch-policies" '.branch_policies[] | "\(.type // "branch") \(.name)"') || out=''
+        out=$(gh_api_get --paginate "$base/deployment-branch-policies" '.branch_policies[] | "\(.type // "branch") \(.name)"') || out=''
         while IFS= read -r line; do
             [[ -z $line ]] && continue
             if [[ $line == 'tag '* ]]; then ENV_TAGS+=("${line#tag }"); else ENV_BRANCHES+=("${line#* }"); fi
         done <<<"$out"
     fi
-    out=$(gh_api_get "$base/secrets" '.secrets[].name') || out=''
+    out=$(gh_api_get --paginate "$base/secrets" '.secrets[].name') || out=''
     [[ -n $out ]] && mapfile -t ENV_SECRETS <<<"$out"
     rc=0
     ENV_VAR=$(gh_api_get "$base/variables/$VAR_FPR" '.value') || rc=$?
@@ -706,11 +736,16 @@ has() { # has <word> <list...>
 }
 
 # outside_secrets: GPG secrets readable outside the environment (repository or
-# organization secrets), which any workflow on any branch could read
+# organization secrets), which any workflow on any branch could read. Fails if
+# the repository's secrets can't be listed, rather than call it clean;
+# organization secrets are listed where GitHub shows them.
 outside_secrets() {
     local scope out line
     for scope in actions/secrets actions/organization-secrets; do
-        out=$(gh api --paginate "repos/$REPO/$scope" --jq '.secrets[].name' 2>/dev/null) || continue
+        if ! out=$(gh api --paginate "repos/$REPO/$scope" --jq '.secrets[].name' 2>/dev/null); then
+            [[ $scope == actions/organization-secrets ]] && continue
+            return 1
+        fi
         while IFS= read -r line; do
             if [[ $line == "$SECRET_KEY" || $line == "$SECRET_PASS" ]]; then
                 printf '%s (%s)\n' "$line" "${scope#actions/}"
@@ -721,7 +756,8 @@ outside_secrets() {
 }
 
 # env_configure: required reviewers (your current ones, or you), admins can't
-# bypass, and only tags matching TAG_PATTERN may deploy
+# bypass, and only tags matching TAG_PATTERN may deploy. GitHub replaces the
+# whole configuration, so a wait timer you had is sent back too.
 env_configure() {
     local base="repos/$REPO/environments/$ENVIRONMENT" r type id rest list='' self=true
     for r in "${ENV_REVIEWERS[@]}"; do
@@ -737,8 +773,8 @@ env_configure() {
     local prevent=false
     [[ $self == false && $ENV_SELFREVIEW == true ]] && prevent=true
     local out
-    out=$(printf '{"wait_timer":0,"prevent_self_review":%s,"reviewers":[%s],"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
-        "$prevent" "$list" | gh api -X PUT "$base" --input - 2>&1 >/dev/null) ||
+    out=$(printf '{"wait_timer":%s,"prevent_self_review":%s,"reviewers":[%s],"can_admins_bypass":false,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' \
+        "$ENV_WAIT" "$prevent" "$list" | gh api -X PUT "$base" --input - 2>&1 >/dev/null) ||
         die "GitHub refused to configure the environment: $out (required reviewers need a public repository, or a paid plan)"
     has "$TAG_PATTERN" "${ENV_TAGS[@]}" && return 0
     out=$(gh api -X POST "$base/deployment-branch-policies" -f name="$TAG_PATTERN" -f type=tag 2>&1 >/dev/null) ||
@@ -772,30 +808,42 @@ new_passphrase() {
     printf '%s\n' "$p"
 }
 
+# agent_grips: the keygrips gpg-agent holds, sorted
+agent_grips() {
+    gpg-connect-agent 'KEYINFO --list' /bye 2>/dev/null | awk '$1 == "S" && $2 == "KEYINFO" { print $3 }' | sort
+}
+
 # make_subkey <passphrase>: has gpg-agent generate an ed25519 key protected by
 # <passphrase> (handed over on a pipe), and binds it to MASTER as a signing
 # subkey whose binding signature names REPO. Sets NEW_FPR.
 make_subkey() {
     local dir grip
     new_scratch dir
+    agent_grips >"$dir/before"
     # --inq-passwd: the passphrase comes from us, not a pinentry. --preset: the
     # agent caches it for the binding's back-signature (cleared on exit).
+    # "comp" is what gpg itself asks for: the point in OpenPGP's 0x40-prefixed
+    # form. Without it, GnuPG 2.2 computes another keygrip for the key whenever
+    # its first byte has the high bit set (half of all keys), and can't sign.
     printf '/let P %s\n/definq NEWPASSWD P\n/let K %s\n/definq KEYPARAM K\nGENKEY --inq-passwd --preset\n/bye\n' \
-        "$1" '(genkey(ecc(curve Ed25519)(flags eddsa)))' | gpg-connect-agent >"$dir/genkey" 2>&1 ||
+        "$1" '(genkey(ecc(curve Ed25519)(flags eddsa comp)))' | gpg-connect-agent >"$dir/genkey" 2>&1 ||
         die "gpg-agent couldn't make a key"
     if grep -qa '^ERR' "$dir/genkey"; then
         die "gpg-agent couldn't make a key: $(grep -a '^ERR' "$dir/genkey")"
     fi
     grip=$(awk '$1 == "S" && $2 == "KEYGRIP" { print $3; exit }' "$dir/genkey")
+    if [[ -z $grip ]]; then
+        # GnuPG 2.4.0 and earlier don't report it: then it's the one key the
+        # agent didn't have before (the lock keeps other runs out). Either way,
+        # export_tested later proves the bound subkey opens with this run's
+        # random passphrase, which only the key made here can.
+        local -a new
+        mapfile -t new < <(agent_grips | comm -13 "$dir/before" -)
+        ((${#new[@]} == 1)) || die "couldn't tell which key gpg-agent made"
+        grip=${new[0]}
+    fi
     [[ $grip =~ ^[0-9A-F]{40}$ ]] || die "gpg-agent didn't say which key it made"
     RB_GRIP=$grip PRESET_GRIP=$grip
-    # The agent holds that keygrip, and it's the public key GENKEY returned
-    # (-a: the key's bytes can include a NUL, which would make grep call it binary)
-    gpg-connect-agent "READKEY $grip" /bye 2>/dev/null | grep -a '^D ' >"$dir/readkey" || true
-    grep -a '^D ' "$dir/genkey" >"$dir/made" || true
-    if [[ ! -s $dir/made ]] || ! cmp -s "$dir/made" "$dir/readkey"; then
-        die "gpg-agent's key $grip isn't the one it just made"
-    fi
 
     step "Binding it to your master key (your pinentry may ask for the master key's passphrase)"
     # shellcheck disable=SC2034 # read by gpg_edit
@@ -886,6 +934,15 @@ plan_header() {
     say "               $MASTER_UID"
 }
 
+# master_first: a plan line if the master key expires before a subkey valid
+# for EXPIRE would; its subkeys stop working with it
+master_first() {
+    [[ -n $MASTER_EXPIRES ]] || return 0
+    (($(now) + $(expire_days "$EXPIRE") * 86400 > MASTER_EXPIRES)) || return 0
+    say "               ${C_YEL}your master key expires first, on $(fmt_date "$MASTER_EXPIRES"), and the subkey stops with it;${C_0}"
+    say "               ${C_YEL}extend it before then: gpg --quick-set-expire $MASTER 2y, and publish it${C_0}"
+}
+
 cmd_new() {
     (($# == 1)) || die "usage: $CMD new <owner/repo>"
     valid_repo "$1" || die "'$1' isn't owner/repo"
@@ -904,15 +961,17 @@ cmd_new() {
         die "$REPO's $ENVIRONMENT environment already has a signing key; use '$CMD rotate $REPO'"
     fi
     local outside
-    outside=$(outside_secrets)
+    outside=$(outside_secrets) || die "couldn't list $REPO's repository secrets"
     [[ -z $outside ]] || die "$REPO has GPG secrets outside the environment, readable by any workflow:
 $outside
 Delete them (Settings -> Secrets and variables -> Actions) first."
     ((${#ENV_BRANCHES[@]} == 0)) ||
         die "the $ENVIRONMENT environment lets branches deploy (${ENV_BRANCHES[*]}); remove those rules first"
+    binding_preflight
 
     plan_header "$CMD new $REPO"
     say "  New subkey   ed25519, sign only, expires in $EXPIRE ($(expire_days "$EXPIRE") days)"
+    master_first
     say "               bound to https://github.com/$REPO by a notation in its signature"
     local who=$ME_LOGIN
     ((${#ENV_REVIEWERS[@]} == 0)) || who="$(printf '%s\n' "${ENV_REVIEWERS[@]}" | awk '{ print $3 }' | paste -sd ' ') (kept)"
@@ -972,6 +1031,9 @@ current_key() {
     if [[ -n $ENV_VAR ]]; then
         CUR_FPR=$ENV_FPR
         [[ -n $CUR_FPR ]] || die "$REPO's $VAR_FPR isn't a fingerprint ($ENV_VAR)"
+        [[ $CUR_FPR != "$MASTER" ]] || die "$REPO's $VAR_FPR is your master key's fingerprint, so which subkey CI signs with depends on what $SECRET_KEY holds.
+Set it to that subkey's: gh variable set $VAR_FPR --env $ENVIRONMENT --repo $REPO --body <fingerprint>, or
+delete the environment's $SECRET_KEY, $SECRET_PASS and $VAR_FPR and run '$CMD new $REPO'."
         sk_index "$CUR_FPR" >/dev/null || die "$REPO's $VAR_FPR ($CUR_FPR) isn't a subkey of your master key"
         return 0
     fi
@@ -995,13 +1057,14 @@ cmd_rotate() {
     current_key
     [[ -n $CUR_FPR ]] || die "$REPO has no subkey to replace; use '$CMD new $REPO'"
     local outside
-    outside=$(outside_secrets)
+    outside=$(outside_secrets) || die "couldn't list $REPO's repository secrets"
     [[ -z $outside ]] || die "$REPO has GPG secrets outside the environment, readable by any workflow:
 $outside
 Delete them first."
     ((${#ENV_BRANCHES[@]} == 0)) ||
         die "the $ENVIRONMENT environment lets branches deploy (${ENV_BRANCHES[*]}); remove those rules first"
 
+    binding_preflight
     local old=$CUR_FPR oi
     oi=$(sk_index "$old")
     plan_header "$CMD rotate $REPO"
@@ -1015,7 +1078,9 @@ Delete them first."
         say "               its secret on this machine is deleted (nothing needs it)"
     fi
     say "  New subkey   ed25519, sign only, expires in $EXPIRE, bound to https://github.com/$REPO"
-    say "  GitHub       '$ENVIRONMENT': $SECRET_KEY, $SECRET_PASS and $VAR_FPR replaced; protections checked"
+    master_first
+    say "  GitHub       '$ENVIRONMENT': $SECRET_KEY, $SECRET_PASS and $VAR_FPR replaced;"
+    say "               required reviewer, no admin bypass, only tags matching '$TAG_PATTERN' deploy"
     say "  Keyserver    $KEYSERVER ${C_YEL}(permanent)${C_0}"
     say ""
     confirm "Rotate?"
@@ -1033,8 +1098,9 @@ Delete them first."
     step "Replacing $REPO's secrets"
     AFTER_PUBLISH="the new subkey $NEW_FPR is published, but its secret is nowhere, so it can never sign; $REPO still signs with $old. Run '$CMD rotate $REPO' again."
     env_configure
+    AFTER_PUBLISH="the new subkey $NEW_FPR is published, but $REPO's secrets and $VAR_FPR may now be part old, part new, and fail to sign. Run '$CMD rotate $REPO' again."
     { printf '%s\n' "$EXPORT" | secret_set "$SECRET_KEY" && printf '%s' "$passphrase" | secret_set "$SECRET_PASS"; } ||
-        die "GitHub refused the new secrets; CI may now have a mix. Run '$CMD rotate $REPO' again."
+        die "GitHub refused the new secrets"
     unset passphrase EXPORT
     var_set "$NEW_FPR"
     AFTER_PUBLISH=''
@@ -1073,6 +1139,7 @@ cmd_extend() {
         say "  ${repos[j]}"
         say "               $(fmt_fpr "${fprs[j]}"): $(fmt_date "${SK_EXPIRES[i]}") -> $EXPIRE from now"
     done
+    master_first
     say "  Keyserver    $KEYSERVER ${C_YEL}(permanent)${C_0}"
     say "  Workflows that fetch the published key pick this up; others need '$CMD rotate'."
     say ""
@@ -1100,7 +1167,9 @@ revoke_subkey() {
     gpg_edit answers --edit-key "$MASTER" || die "gpg couldn't revoke the subkey"
     read_subkeys
     local i
-    i=$(sk_index "$1") && [[ $(sk_state "$i") == revoked ]] || die "the subkey isn't revoked after all"
+    if ! i=$(sk_index "$1") || [[ $(sk_state "$i") != revoked ]]; then
+        die "the subkey isn't revoked after all"
+    fi
 }
 
 cmd_revoke() {
@@ -1242,6 +1311,10 @@ check_key() {
         return 0
     fi
     fpr=$ENV_FPR
+    if [[ $fpr == "$MASTER" ]]; then
+        fail "$VAR_FPR is the master key's fingerprint: CI signs with whichever subkey $SECRET_KEY holds (set it to that subkey's)"
+        return 0
+    fi
     if [[ -z $fpr ]]; then
         if ((${#bound[@]} != 1)); then
             fail "no subkey: neither a $VAR_FPR in '$ENVIRONMENT' nor one subkey bound to $REPO"
@@ -1293,7 +1366,7 @@ check_key() {
 
 # check_env: the environment's protections and contents
 check_env() {
-    if ((! ENV_EXISTS)); then
+    if ((ENV_EXISTS == 0)); then
         fail "no '$ENVIRONMENT' environment"
         return 0
     fi
@@ -1316,8 +1389,9 @@ check_env() {
         if has "$s" "${ENV_SECRETS[@]}"; then pass "secret $s"; else fail "no secret $s"; fi
     done
     [[ -n $ENV_VAR ]] || fail "no variable $VAR_FPR"
-    outside=$(outside_secrets)
-    if [[ -n $outside ]]; then
+    if ! outside=$(outside_secrets); then
+        fail "couldn't list the repository's secrets, so can't say none are GPG keys"
+    elif [[ -n $outside ]]; then
         fail "GPG secrets outside the environment, readable by any workflow: $(paste -sd ' ' <<<"$outside")"
     else
         pass "no GPG secrets outside the environment"
@@ -1353,8 +1427,9 @@ gpg's "using EDDSA key" line names the signing subkey. Its binding signature nam
 repository, so a release signed by another project's subkey doesn't pass for this one's:
 
 \`\`\`sh
-gpg --list-options show-notations --list-keys $MASTER
-# under the subkey: Signature notation: $NOTATION=https://github.com/$1
+gpg --list-options show-notations --check-sigs $MASTER
+# under the subkey, below its "sig!" (a good signature, checked):
+#   Signature notation: $NOTATION=https://github.com/$1
 \`\`\`
 
 <!-- PKGBUILD -->
@@ -1406,7 +1481,9 @@ cmd_verify() {
             ;;
         esac
     done <<<"$st"
-    ((good && ! bad)) && [[ -n $sigfpr ]] || die "BAD: the signature doesn't verify against $(fmt_fpr "$MASTER")"
+    if ((good == 0 || bad)) || [[ -z $sigfpr ]]; then
+        die "BAD: the signature doesn't verify against $(fmt_fpr "$MASTER")"
+    fi
     [[ $primary == "$MASTER" ]] || die "BAD: signed by $primary, not by $MASTER's key"
     read_subkeys "$home"
     local i

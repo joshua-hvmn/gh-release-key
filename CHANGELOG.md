@@ -15,12 +15,19 @@ First release.
   keyserver's copy and the environment's protections), `list`, `snippet`, `verify` (for users:
   the signature, and that its subkey signs for that repository) and `init`.
 - `--dry-run`: every check and the plan, then stop.
-- The bound subkey is proved to be the key gpg-agent made (its reported keygrip, `READKEY`, and
-  the binding's keygrip), and gpg's menus are answered by entry text, not number.
+- The bound subkey is proved to be the key gpg-agent made (its keygrip, and that it opens with
+  this run's random passphrase), and gpg's menus are answered by entry text, not number.
+- `new` and `rotate` refuse on GnuPG 2.3.0 to 2.3.4, which read an existing key's keygrip from
+  the terminal only.
 - A lock in gpg's home: one run changes keys at a time; reads wait for it.
 - Refuses a gpg-agent with `ignore-cache-for-signing` (which would ask for a passphrase nobody
   knows), and checks a smartcard master key's card is inserted.
 - `rotate` deletes the replaced subkey's secret from this machine, if it was there.
+- An environment's existing reviewers and wait timer are kept; a repository whose secrets can't
+  be listed is refused (and fails `check`) rather than taken for one with none.
+- github.com only: every `gh` call goes there, and a `GH_HOST` naming another host is refused.
+- A `signs-for` notation is believed only in a binding signature gpg has verified.
+- The plan says when your master key would expire before the subkey.
 - `docs/notation.md`: the `signs-for` notation, specified.
 - `examples/release.yml`: a two-job release workflow that signs with the key, after approval,
   in a job that never runs the repository's code.

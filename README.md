@@ -39,8 +39,8 @@ master key, and each subkey's signed binding says which repository it signs for.
 3. **Has gpg-agent generate the key, already protected** by a random passphrase
    (`gpg --gen-random`). The passphrase reaches the agent on a pipe, never as an argument, so
    it's never in `ps`, `/proc`, your shell history or a file. The new key is never unprotected,
-   anywhere. The agent names the key it made, and gh-release-key checks that the agent holds
-   exactly that public key, and later that the subkey it bound is that key.
+   anywhere. The agent names the key it made (or, on GnuPG that doesn't, it's the one new key
+   in the agent), and the subkey bound must have that keygrip.
 4. **Binds it to your master key** as a sign-only subkey, with the repository in the binding
    signature. Your pinentry asks for the master key's passphrase (up to twice); gh-release-key never
    sees it. The result is checked, not assumed: sign-only, expiring, bound to that repository.
@@ -61,8 +61,12 @@ undone (a published key can be revoked, never removed), so it comes last.
 
 - Linux, with a tmpfs to work in (`$XDG_RUNTIME_DIR`, or `/dev/shm`). Keys are never tested on
   a disk; with no tmpfs, gh-release-key refuses.
-- Bash 4.4 or later, GnuPG 2.2 or later, GNU coreutils and awk, `flock` (util-linux)
-- [`gh`](https://cli.github.com), logged in (`gh auth login`) as an admin of the repository
+- Bash 4.4 or later, GNU coreutils and awk, `flock` (util-linux)
+- GnuPG 2.2 or later. GnuPG 2.3.0 to 2.3.4 (RHEL 9 has 2.3.3) read an existing key's keygrip
+  from the terminal only, so `new` and `rotate` can't bind a key there and refuse to start; the
+  other commands work
+- [`gh`](https://cli.github.com), logged in (`gh auth login`) as an admin of the repository, on
+  github.com (bindings name github.com, so GitHub Enterprise isn't supported)
 - A master key that can certify. If you don't have one:
   `gpg --quick-gen-key 'Your Name <you@example.com>' ed25519 cert 2y`
 - Required reviewers need a public repository, or a paid GitHub plan for private ones.
@@ -178,10 +182,11 @@ steps marked `CHANGE`. Whatever you use, the job that signs should:
   days ahead; `gh release-key extend owner/repo` fixes it, with no change to GitHub's secrets.
 - **The master key** needs extending too, before it expires:
   `gpg --quick-set-expire <master> 2y && gpg --keyserver keyserver.ubuntu.com --send-keys <master>`.
-  `check` warns 90 days ahead.
+  `check` warns 90 days ahead, and `new`, `rotate` and `extend` say when it would expire before
+  the subkey.
 - **A lost CI passphrase** doesn't matter: nobody needs to know it. `rotate` makes a new key.
 - **A leak, or a repository you retire:** `gh release-key revoke owner/repo --reason compromised
-  --remove-secrets`. Pick the reason that's true; it's published, and it's how people judge the
+--remove-secrets`. Pick the reason that's true; it's published, and it's how people judge the
   releases the key already signed. gpg still reports those as good signatures from a revoked
   key. Stricter tools (makepkg, Sequoia) reject them, so plan to re-sign or re-release AUR
   packages.
@@ -198,8 +203,9 @@ What your users do, with nothing but gpg:
 gpg --keyserver keyserver.ubuntu.com --recv-keys <master>
 gpg --verify project-vX.Y.Z.tar.gz.sig project-vX.Y.Z.tar.gz
 # "Good signature", and "using EDDSA key <subkey>"
-gpg --list-options show-notations --list-keys <master>
-# under that subkey: signs-for@joshua-hvmn.github.io=https://github.com/owner/project
+gpg --list-options show-notations --check-sigs <master>
+# under that subkey, below its "sig!" (a good signature, checked):
+#   Signature notation: signs-for@joshua-hvmn.github.io=https://github.com/owner/project
 ```
 
 or, with gh-release-key installed (`gh extension install joshua-hvmn/gh-release-key`), all in
@@ -223,7 +229,9 @@ gh release-key verify joshua-hvmn/gh-release-key gh-release-key-vX.Y.Z.tar.gz --
 
 Subkeys made before gh-release-key (or without it) work as they are: `check` finds a repository's
 subkey from its `GPG_FINGERPRINT` variable, and says its binding doesn't name the repository.
-`gh release-key rotate owner/repo` replaces it with one that does.
+`gh release-key rotate owner/repo` replaces it with one that does. If the variable holds your
+primary key's fingerprint, as some setups did, set it to the subkey's first: CI then signs with
+a key you named, and gh-release-key knows which one it's replacing.
 
 ## When something breaks
 
@@ -239,6 +247,9 @@ subkey from its `GPG_FINGERPRINT` variable, and says its binding doesn't name th
 | `another gh-release-key is changing keys`         | Another run is using the same keyring                    | Wait for it to finish                                                          |
 | `found no tmpfs to work in`                       | No `$XDG_RUNTIME_DIR` or `/dev/shm`                      | Log in with a systemd session, or set `GH_RELEASE_KEY_SCRATCH` to a tmpfs      |
 | `the master key's secret isn't on this machine`   | The master key is offline                                | `GNUPGHOME=<its directory> gh release-key ...`                                 |
+| `works with github.com only`                      | `GH_HOST` names another host, like GitHub Enterprise     | Run it with `GH_HOST` unset: bindings name github.com                          |
+| `is your master key's fingerprint`                | `GPG_FINGERPRINT` names the primary key (older setups)   | Set it to the subkey's, or delete the GPG secrets and variable, then `new`     |
+| `couldn't list ... repository secrets`            | GitHub didn't answer; nothing was changed                | Try again: a GPG secret there would be readable by any workflow                |
 | Users: `No public key`                            | They have an old copy of your key                        | `gpg --keyserver keyserver.ubuntu.com --refresh-keys`                          |
 
 ## Security
