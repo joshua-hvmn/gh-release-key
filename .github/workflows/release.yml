@@ -16,12 +16,10 @@
 #            It never checks out or runs the repo's code, so the signing key is
 #            never in the same job as the test suite.
 #
-# Setup (once): Settings -> Environments -> `release`
-#   - Required reviewers: you (leave "Prevent self-review" off if you're the only one)
-#   - Deployment branches and tags: "Selected branches and tags" -> add tag rule `v*`
-#   - Environment secrets:   GPG_PRIVATE_KEY (armored), GPG_PASSPHRASE
-#   - Environment variables: GPG_FINGERPRINT (this repo's signing subkey, or your
-#     primary key's fingerprint). The primary key must be on keyserver.ubuntu.com.
+# Setup (once): `gh release-key new joshua-hvmn/gh-release-key` makes the `release`
+# environment (you as required reviewer, no admin bypass, tag rule `v*`), its secrets
+# GPG_PRIVATE_KEY and GPG_PASSPHRASE, and its variable GPG_FINGERPRINT (the subkey's
+# fingerprint), and publishes the key to keyserver.ubuntu.com.
 #
 # The same workflow as examples/release.yml, which documents it; the "Lint and test"
 # and "Build" steps are this project's own.

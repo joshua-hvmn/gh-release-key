@@ -1291,7 +1291,7 @@ cmd_check() {
         check_repo "$ks"
     done
     printf '\n%s failure(s), %s warning(s)\n' "$FAILS" "$WARNS"
-    ((FAILS == 0))
+    ((FAILS == 0)) || exit 1
 }
 
 # check_repo <home of the keyserver's copy, or empty>

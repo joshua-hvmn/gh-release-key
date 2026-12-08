@@ -391,6 +391,8 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     echo x >"$(gh_dir tester/proj)/org-secrets/GPG_PASSPHRASE"
     run gh-release-key check tester/proj
     [ "$status" -eq 1 ]
+    # It ends on its count, not on the "unexpected failure" a crash prints
+    [[ "$output" == *" failure(s), "*" warning(s)" ]]
     [[ "$output" == *"FAIL  no required reviewers"* ]]
     [[ "$output" == *"warn  admins can bypass"* ]]
     [[ "$output" == *"FAIL  branches can deploy to it: main"* ]]
