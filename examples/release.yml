@@ -58,7 +58,7 @@ jobs:
         run: |
           commit=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
           git merge-base --is-ancestor "$commit" origin/main || {
-            echo "::error::$GITHUB_REF_NAME is not on main; stable releases are tagged on main with 'git workflow branch release'."
+            echo "::error::$GITHUB_REF_NAME is not on main; tag stable releases on main."
             exit 1
           }
 
@@ -67,7 +67,7 @@ jobs:
           want="${GITHUB_REF_NAME%%-*}" # v1.3.0-rc.1 -> v1.3.0
           have=$(tr -d '[:space:]' <VERSION)
           [ "$have" = "$want" ] || [ "v$have" = "$want" ] || {
-            echo "::error::VERSION says $have but the tag is $GITHUB_REF_NAME. Bump VERSION (and CHANGELOG.md) in a pull request into main first."
+            echo "::error::VERSION says $have but the tag is $GITHUB_REF_NAME. Bump VERSION (and CHANGELOG.md) before tagging."
             exit 1
           }
 

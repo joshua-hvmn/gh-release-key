@@ -259,8 +259,9 @@ report a vulnerability.
 
 ## Development
 
-GitHub flow, with [git-workflow](https://github.com/joshua-hvmn/git-workflow) (see
-[`.gitworkflow`](.gitworkflow)) and [CONTRIBUTING.md](CONTRIBUTING.md).
+git flow, with [git-workflow](https://github.com/joshua-hvmn/git-workflow) (see
+[`.gitworkflow`](.gitworkflow)) and [CONTRIBUTING.md](CONTRIBUTING.md): work goes into `next`,
+and `main` holds releases.
 
 ```sh
 make lint          # shellcheck and shfmt

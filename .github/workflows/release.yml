@@ -1,7 +1,7 @@
-# Tag-triggered release, paired with git-workflow's GitHub flow (see .gitworkflow):
-# on main, `git workflow branch pre` tags vX.Y.Z-rc.N and `git workflow branch release`
-# tags the commit that prerelease tested as vX.Y.Z (`git b pre` and `git b release` with
-# the default aliases).
+# Tag-triggered release, paired with git-workflow's git flow (see .gitworkflow): on
+# a release branch, `git workflow branch pre` tags vX.Y.Z-rc.N, and `git workflow branch
+# finish` merges it into main and next and tags vX.Y.Z (`git b pre` and `git b finish`
+# with the default aliases).
 #
 #   v1.3.0-rc.1  (any tag containing "-")  -> GitHub *prerelease*, from any branch
 #   v1.3.0       (plain vX.Y.Z)            -> full release, only if the commit is on main
@@ -62,7 +62,7 @@ jobs:
         run: |
           commit=$(git rev-parse "$GITHUB_REF_NAME^{commit}")
           git merge-base --is-ancestor "$commit" origin/main || {
-            echo "::error::$GITHUB_REF_NAME is not on main; stable releases are tagged on main with 'git workflow branch release'."
+            echo "::error::$GITHUB_REF_NAME is not on main; stable releases come from 'git workflow branch finish'."
             exit 1
           }
 
@@ -71,7 +71,7 @@ jobs:
           want="${GITHUB_REF_NAME%%-*}" # v1.3.0-rc.1 -> v1.3.0
           have=$(tr -d '[:space:]' <VERSION)
           [ "$have" = "$want" ] || [ "v$have" = "$want" ] || {
-            echo "::error::VERSION says $have but the tag is $GITHUB_REF_NAME. Bump VERSION (and CHANGELOG.md) in a pull request into main first."
+            echo "::error::VERSION says $have but the tag is $GITHUB_REF_NAME. Bump VERSION (and CHANGELOG.md) on the release branch."
             exit 1
           }
 
