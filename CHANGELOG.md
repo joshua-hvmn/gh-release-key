@@ -28,6 +28,7 @@ First release.
 - github.com only: every `gh` call goes there, and a `GH_HOST` naming another host is refused.
 - A `signs-for` notation is believed only in a binding signature gpg has verified.
 - The plan says when your master key would expire before the subkey.
+- `check` exits 1 when it finds a failure, after its count, with no other message.
 - `docs/notation.md`: the `signs-for` notation, specified.
 - `examples/release.yml`: a two-job release workflow that signs with the key, after approval,
   in a job that never runs the repository's code.
