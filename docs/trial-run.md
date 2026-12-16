@@ -59,7 +59,7 @@ exit
 
 - [x] `version` prints 0.1.0
 - [x] `list` shows your existing signing subkeys (the commit subkey, wg-vpn's and git-workflow's) with `-` under SIGNS FOR, and `secret` under HERE only for the commit subkey
-	- *The expectation was wrong: wg-vpn's and git-workflow's subkeys also have their secret on this machine. `list` reported it correctly.*
+  - _The expectation was wrong: wg-vpn's and git-workflow's subkeys also have their secret on this machine. `list` reported it correctly._
 - [x] `init` names your master key, the config holds `master = 4474…C1CD`, and its mode is `600`
 
 ## 2. Make the throwaway repo
@@ -81,7 +81,9 @@ gh repo create "$trial" --public --source . --push --description "Throwaway: tes
 gh api "repos/$trial/environments" --jq .total_count
 exit
 ```
-*Note: Skipped recording, simple step with no anticipated errors*
+
+_Note: Skipped recording, simple step with no anticipated errors_
+
 - [x] The repo is public, with no Actions runs yet (the workflow runs only on tags)
 - [x] The last command prints `0`: no environments yet, because `new` creates `release`
 
@@ -125,7 +127,7 @@ exit
 ```
 
 - [x] It ends "Done." with the new subkey's fingerprint; write it in Setup as key 1
-	- *It also warned that the keyserver didn't show key 1 yet; step 4's `check`, 9 minutes later, found it (see Findings).*
+  - _It also warned that the keyserver didn't show key 1 yet; step 4's `check`, 9 minutes later, found it (see Findings)._
 - [x] `list` shows key 1 signing for `joshua-hvmn/gh-release-key-trial`, expiring 30 days from now, with `-` under HERE (no secret on this machine)
 - [x] The environment has `admins_can_bypass: false`, you as its only reviewer, one tag rule `v*`, the secrets `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE`, and `GPG_FINGERPRINT` set to key 1
 
@@ -215,10 +217,11 @@ exit
 
 - [x] The plan moves key 1's expiry from its 30-day date to 90 days from now, and says the keyserver change is permanent
 - [x] `check` ends "0 failure(s), 0 warning(s)", with key 1 now expiring 90 days out
-	- *The first `check` warned that the keyserver had another expiry; a re-run at 14:58, in the same recording, was clean.*
+  - _The first `check` warned that the keyserver had another expiry; a re-run at 14:58, in the same recording, was clean._
 - [ ] **FAIL** The rc.2 Sign step signs with key 1, with no expiry warning
-	- *Signed with key 1, but warned "expires in 29 days": at 14:59, 4 minutes after `extend`, the runner got a keyserver copy without the new expiry (see Findings). Fixed in [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6).*
-run:
+  - _Signed with key 1, but warned "expires in 29 days": at 14:59, 4 minutes after `extend`, the runner got a keyserver copy without the new expiry (see Findings). Fixed in [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6)._
+    run:
+
 ```sh
 asciinema rec -i 2 -t "Step 6.1: extend, trial 2" "$casts/step-6.1.cast"
 gh release-key check "$trial"
@@ -228,8 +231,8 @@ run=$(gh run list --repo "$trial" --workflow Release --limit 1 --json databaseId
 gh run view "$run" --repo "$trial" --log | grep -E 'Signed |expires'
 exit
 ```
-- [x] The rc.3 Sign step signs with key 1, with no expiry warning
 
+- [x] The rc.3 Sign step signs with key 1, with no expiry warning
 
 ## 7. rotate, then release again
 
@@ -261,8 +264,9 @@ exit
 - [x] `GPG_FINGERPRINT` is key 2
 - [x] The rc.4 Sign step signs with key 2
 - [ ] **FAIL** `verify` accepts rc.4, and rejects rc.1 with "BAD: the subkey that signed it (key 1) is revoked"
-	- *At 22:33 and 22:36, rc.4 was "BAD: the signature doesn't verify" and rc.1 "Good signature": the keyserver copy had neither key 2 nor key 1's revocation (see Findings). Fixed in [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6).*
-run:
+  - _At 22:33 and 22:36, rc.4 was "BAD: the signature doesn't verify" and rc.1 "Good signature": the keyserver copy had neither key 2 nor key 1's revocation (see Findings). Fixed in [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6)._
+    run:
+
 ```sh
 asciinema rec -i 2 -t "Step 7.1: rotate, trial 2" "$casts/step-7.1.cast"
 git tag -a v0.0.1-rc.5 -m v0.0.1-rc.5 && git push origin v0.0.1-rc.5
@@ -276,9 +280,10 @@ gh release-key verify "$trial" gh-release-key-trial-v0.0.1-rc.5.tar.gz --master 
 gh release-key verify "$trial" gh-release-key-trial-v0.0.1-rc.1.tar.gz --master "$master"
 exit
 ```
+
 - [x] The rc.5 Sign step signs with key 2
 - [x] `verify` accepts rc.5, and rejects rc.1 with "BAD: the subkey that signed it (key 1) is revoked"
-	- *rc.1's tarball wasn't in the new folder, so the first `verify` of it says `no file`. I restored it off the recording (copied out of trash) and ran `verify` again.*
+  - _rc.1's tarball wasn't in the new folder, so the first `verify` of it says `no file`. I restored it off the recording (copied out of trash) and ran `verify` again._
 
 ## 8. Failure checks, then revoke
 
@@ -340,7 +345,9 @@ gh release-key list
 rm -rf ~/tmp/gh-release-key-trial ~/tmp/trial-verify
 exit
 ```
-*Note: skipped recording.*
+
+_Note: skipped recording._
+
 - [x] The repo is archived and public, with its runs and five prereleases still there
 - [x] `list` still shows keys 1 and 2 as `revoked`: they stay on the keyserver for good, and `verify` rejects anything they signed
 
@@ -442,60 +449,60 @@ If rc.1 has a problem, fix it on the release branch and run `git b pre` again fo
 
 Times are PST, from the recordings' prompts; the Actions logs are in UTC.
 
-| Step | Check | Result | Evidence |
-| --- | --- | --- | --- |
-| 1 | `version` prints 0.1.0 | Pass | [step 1](trial-run/step-1.cast) |
-| 1 | `list` shows existing subkeys, none bound | Pass. The expectation was wrong: all three have their secret on this machine, not only the commit subkey | [step 1](trial-run/step-1.cast) |
-| 1 | `init` finds the master; config mode 600 | Pass | [step 1](trial-run/step-1.cast) |
-| 2 | Trial repo public, workflow present, no runs | Pass | Not recorded; [trial repo](https://github.com/joshua-hvmn/gh-release-key-trial) |
-| 2 | No environments yet | Pass | Not recorded; step 3's dry run still counts `0` |
-| 3 | Dry run: plan names master, 30d, repo, reviewer, `v*` | Pass | [step 3](trial-run/step-3.cast) |
-| 3 | Dry run: nothing changed | Pass | [step 3](trial-run/step-3.cast) |
-| 3 | Cancel at pinentry: "undone" message | Pass | [step 3](trial-run/step-3.cast) |
-| 3 | Cancel: no subkey, no environment left | Pass | [step 3](trial-run/step-3.cast) |
-| 3 | `new`: "Done." with key 1 | Pass. It also warned the keyserver didn't show key 1 yet (keyserver lag; step 4 found it 9 minutes later) | [step 3](trial-run/step-3.cast) |
-| 3 | `list`: key 1 bound to the trial repo, no secret here | Pass | [step 3](trial-run/step-3.cast) |
-| 3 | Environment: reviewer, no bypass, `v*`, secrets, variable | Pass | [step 3](trial-run/step-3.cast) |
-| 4 | `check`: 0 failures, 1 warning, exit 0 | Pass | [step 4](trial-run/step-4.cast) |
-| 4 | `snippet` prints the README lines, validpgpkeys and the gpg command | Pass | [step 4](trial-run/step-4.cast) |
-| 4 | gpg shows the `signs-for` notation under key 1 | Pass | [step 4](trial-run/step-4.cast) |
-| 5 | `publish` waited for approval | Pass | [run 49411571171](https://github.com/joshua-hvmn/gh-release-key-trial/actions/runs/49411571171) |
-| 5 | Sign step used key 1, warned of expiry | Pass | [step 5](trial-run/step-5.cast) |
-| 5 | Prerelease has tarball, `.sha256`, `.sig`, notes | Pass | [step 5](trial-run/step-5.cast) |
-| 5 | `verify`: good for the trial repo | Pass | [step 5](trial-run/step-5.cast) |
-| 5 | `verify`: BAD for wg-vpn | Pass | [step 5](trial-run/step-5.cast) |
-| 5 | `verify`: BAD for a changed file | Pass | [step 5](trial-run/step-5.cast) |
-| 6 | `extend` plan: key 1 to 90 days | Pass. It also warned the keyserver didn't show the new expiry yet | [step 6](trial-run/step-6.cast) |
-| 6 | `check` clean after extend | Pass on the second run. At 14:55 it warned the keyserver had another expiry; at 14:58, clean | [step 6](trial-run/step-6.cast) |
-| 6 | rc.2 signed by key 1, no expiry warning | **Fail.** Signed by key 1, but warned "expires in 29 days": at 14:59, 4 minutes after `extend`, the runner fetched a keyserver copy without the new expiry. Fix: [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6) | [step 6](trial-run/step-6.cast) |
-| 6 (re-run) | rc.3 signed by key 1, no expiry warning | Pass (15:09, 14 minutes after `extend`) | [step 6.1](trial-run/step-6.1.cast) |
-| 7 | `rotate` plan: key 1 superseded, protections set | Pass | [step 7](trial-run/step-7.cast) |
-| 7 | `list`: key 2 bound, key 1 revoked | Pass | [step 7](trial-run/step-7.cast) |
-| 7 | `GPG_FINGERPRINT` = key 2 | Pass | [step 7](trial-run/step-7.cast) |
-| 7 | rc.4 signed by key 2 | Pass. Its "expires in 29 days" warning is key 2's own (a 30-day key) | [step 7](trial-run/step-7.cast) |
-| 7 | `verify`: rc.4 good, rc.1 BAD (revoked) | **Fail.** At 22:33 and 22:36, 5 to 8 minutes after `rotate`: rc.4 "BAD: the signature doesn't verify", rc.1 "Good signature". The keyserver copy had neither key 2 nor key 1's revocation. Fix: [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6) | [step 7](trial-run/step-7.cast) |
-| 7 (re-run) | rc.5 signed by key 2 | Pass | [step 7.1](trial-run/step-7.1.cast) |
-| 7 (re-run) | `verify`: rc.5 good, rc.1 BAD (revoked) | Pass (22:57–22:58, 30 minutes after `rotate`). rc.1's tarball was restored off the recording | [step 7.1](trial-run/step-7.1.cast) |
-| 8 | Outside secret: `check` fails, exit 1 | Pass | [step 8](trial-run/step-8.cast) |
-| 8 | Outside secret: `rotate` refuses | Pass | [step 8](trial-run/step-8.cast) |
-| 8 | Branch rule: `check` fails, then clean again | Pass | [step 8](trial-run/step-8.cast) |
-| 8 | `revoke` without `--reason` refused | Pass | [step 8](trial-run/step-8.cast) |
-| 8 | `revoke` plan: key 2, retired, permanent | Pass | [step 8](trial-run/step-8.cast) |
-| 8 | "Revoked."; keys 1 and 2 revoked | Pass. It also warned the keyserver didn't show the revocation yet | [step 8](trial-run/step-8.cast) |
-| 8 | Environment empty; `check` fails "no subkey" | Pass | [step 8](trial-run/step-8.cast) |
-| 9 | Trial repo archived, runs and releases public | Pass | Not recorded; [trial repo](https://github.com/joshua-hvmn/gh-release-key-trial) shows Archived, with [five prereleases](https://github.com/joshua-hvmn/gh-release-key-trial/releases) |
-| 9 | Keys 1 and 2 stay revoked on the keyserver | Pass | Not recorded; step 8's `list`, and step 7.1's rc.1 "is revoked" |
+| Step       | Check                                                               | Result                                                                                                                                                                                                                                                                                                   | Evidence                                                                                                                                                                              |
+| ---------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1          | `version` prints 0.1.0                                              | Pass                                                                                                                                                                                                                                                                                                     | [step 1](trial-run/step-1.cast), [recording](https://asciinema.org/a/XLHyjvLKUP71PU7p)                                                                                                |
+| 1          | `list` shows existing subkeys, none bound                           | Pass. The expectation was wrong: all three have their secret on this machine, not only the commit subkey                                                                                                                                                                                                 | [step 1](trial-run/step-1.cast), [recording](https://asciinema.org/a/XLHyjvLKUP71PU7p)                                                                                                |
+| 1          | `init` finds the master; config mode 600                            | Pass                                                                                                                                                                                                                                                                                                     | [step 1](trial-run/step-1.cast), [recording](https://asciinema.org/a/XLHyjvLKUP71PU7p)                                                                                                |
+| 2          | Trial repo public, workflow present, no runs                        | Pass                                                                                                                                                                                                                                                                                                     | Not recorded; [trial repo](https://github.com/joshua-hvmn/gh-release-key-trial)                                                                                                       |
+| 2          | No environments yet                                                 | Pass                                                                                                                                                                                                                                                                                                     | Not recorded; step 3's dry run still counts `0`                                                                                                                                       |
+| 3          | Dry run: plan names master, 30d, repo, reviewer, `v*`               | Pass                                                                                                                                                                                                                                                                                                     | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 3          | Dry run: nothing changed                                            | Pass                                                                                                                                                                                                                                                                                                     | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 3          | Cancel at pinentry: "undone" message                                | Pass                                                                                                                                                                                                                                                                                                     | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 3          | Cancel: no subkey, no environment left                              | Pass                                                                                                                                                                                                                                                                                                     | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 3          | `new`: "Done." with key 1                                           | Pass. It also warned the keyserver didn't show key 1 yet (keyserver lag; step 4 found it 9 minutes later)                                                                                                                                                                                                | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 3          | `list`: key 1 bound to the trial repo, no secret here               | Pass                                                                                                                                                                                                                                                                                                     | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 3          | Environment: reviewer, no bypass, `v*`, secrets, variable           | Pass                                                                                                                                                                                                                                                                                                     | [step 3](trial-run/step-3.cast), [recording](https://asciinema.org/a/jpyMH2GeDBzPzIxg)                                                                                                |
+| 4          | `check`: 0 failures, 1 warning, exit 0                              | Pass                                                                                                                                                                                                                                                                                                     | [step 4](trial-run/step-4.cast), [recording](https://asciinema.org/a/MgSvQQcBTVtU3egt)                                                                                                |
+| 4          | `snippet` prints the README lines, validpgpkeys and the gpg command | Pass                                                                                                                                                                                                                                                                                                     | [step 4](trial-run/step-4.cast), [recording](https://asciinema.org/a/MgSvQQcBTVtU3egt)                                                                                                |
+| 4          | gpg shows the `signs-for` notation under key 1                      | Pass                                                                                                                                                                                                                                                                                                     | [step 4](trial-run/step-4.cast), [recording](https://asciinema.org/a/MgSvQQcBTVtU3egt)                                                                                                |
+| 5          | `publish` waited for approval                                       | Pass                                                                                                                                                                                                                                                                                                     | [run 49411571171](https://github.com/joshua-hvmn/gh-release-key-trial/actions/runs/49411571171)                                                                                       |
+| 5          | Sign step used key 1, warned of expiry                              | Pass                                                                                                                                                                                                                                                                                                     | [step 5](trial-run/step-5.cast), [recording](https://asciinema.org/a/G4GEJfJYpzf8DEHK)                                                                                                |
+| 5          | Prerelease has tarball, `.sha256`, `.sig`, notes                    | Pass                                                                                                                                                                                                                                                                                                     | [step 5](trial-run/step-5.cast), [recording](https://asciinema.org/a/G4GEJfJYpzf8DEHK)                                                                                                |
+| 5          | `verify`: good for the trial repo                                   | Pass                                                                                                                                                                                                                                                                                                     | [step 5](trial-run/step-5.cast), [recording](https://asciinema.org/a/G4GEJfJYpzf8DEHK)                                                                                                |
+| 5          | `verify`: BAD for wg-vpn                                            | Pass                                                                                                                                                                                                                                                                                                     | [step 5](trial-run/step-5.cast), [recording](https://asciinema.org/a/G4GEJfJYpzf8DEHK)                                                                                                |
+| 5          | `verify`: BAD for a changed file                                    | Pass                                                                                                                                                                                                                                                                                                     | [step 5](trial-run/step-5.cast), [recording](https://asciinema.org/a/G4GEJfJYpzf8DEHK)                                                                                                |
+| 6          | `extend` plan: key 1 to 90 days                                     | Pass. It also warned the keyserver didn't show the new expiry yet                                                                                                                                                                                                                                        | [step 6](trial-run/step-6.cast), [recording](https://asciinema.org/a/2erfMxrlPUT5XVWr)                                                                                                |
+| 6          | `check` clean after extend                                          | Pass on the second run. At 14:55 it warned the keyserver had another expiry; at 14:58, clean                                                                                                                                                                                                             | [step 6](trial-run/step-6.cast), [recording](https://asciinema.org/a/2erfMxrlPUT5XVWr)                                                                                                |
+| 6          | rc.2 signed by key 1, no expiry warning                             | **Fail.** Signed by key 1, but warned "expires in 29 days": at 14:59, 4 minutes after `extend`, the runner fetched a keyserver copy without the new expiry. Fix: [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6)                                | [step 6](trial-run/step-6.cast), [recording](https://asciinema.org/a/2erfMxrlPUT5XVWr)                                                                                                |
+| 6 (re-run) | rc.3 signed by key 1, no expiry warning                             | Pass (15:09, 14 minutes after `extend`)                                                                                                                                                                                                                                                                  | [step 6.1](trial-run/step-6.1.cast), [recording](https://asciinema.org/a/0jCT6x2A2udSwzd8)                                                                                            |
+| 7          | `rotate` plan: key 1 superseded, protections set                    | Pass                                                                                                                                                                                                                                                                                                     | [step 7](trial-run/step-7.cast), [recording](https://asciinema.org/a/cTXIALbldOygb4vB)                                                                                                |
+| 7          | `list`: key 2 bound, key 1 revoked                                  | Pass                                                                                                                                                                                                                                                                                                     | [step 7](trial-run/step-7.cast), [recording](https://asciinema.org/a/cTXIALbldOygb4vB)                                                                                                |
+| 7          | `GPG_FINGERPRINT` = key 2                                           | Pass                                                                                                                                                                                                                                                                                                     | [step 7](trial-run/step-7.cast), [recording](https://asciinema.org/a/cTXIALbldOygb4vB)                                                                                                |
+| 7          | rc.4 signed by key 2                                                | Pass. Its "expires in 29 days" warning is key 2's own (a 30-day key)                                                                                                                                                                                                                                     | [step 7](trial-run/step-7.cast), [recording](https://asciinema.org/a/cTXIALbldOygb4vB)                                                                                                |
+| 7          | `verify`: rc.4 good, rc.1 BAD (revoked)                             | **Fail.** At 22:33 and 22:36, 5 to 8 minutes after `rotate`: rc.4 "BAD: the signature doesn't verify", rc.1 "Good signature". The keyserver copy had neither key 2 nor key 1's revocation. Fix: [6153621](https://github.com/joshua-hvmn/gh-release-key/commit/615362115cf94d90d2567d8b4f88f2fa726f4ad6) | [step 7](trial-run/step-7.cast), [recording](https://asciinema.org/a/cTXIALbldOygb4vB)                                                                                                |
+| 7 (re-run) | rc.5 signed by key 2                                                | Pass                                                                                                                                                                                                                                                                                                     | [step 7.1](trial-run/step-7.1.cast), [recording](https://asciinema.org/a/jewHSBJBXOmqW7Rb)                                                                                            |
+| 7 (re-run) | `verify`: rc.5 good, rc.1 BAD (revoked)                             | Pass (22:57–22:58, 30 minutes after `rotate`). rc.1's tarball was restored off the recording                                                                                                                                                                                                             | [step 7.1](trial-run/step-7.1.cast), [recording](https://asciinema.org/a/jewHSBJBXOmqW7Rb)                                                                                            |
+| 8          | Outside secret: `check` fails, exit 1                               | Pass                                                                                                                                                                                                                                                                                                     | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 8          | Outside secret: `rotate` refuses                                    | Pass                                                                                                                                                                                                                                                                                                     | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 8          | Branch rule: `check` fails, then clean again                        | Pass                                                                                                                                                                                                                                                                                                     | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 8          | `revoke` without `--reason` refused                                 | Pass                                                                                                                                                                                                                                                                                                     | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 8          | `revoke` plan: key 2, retired, permanent                            | Pass                                                                                                                                                                                                                                                                                                     | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 8          | "Revoked."; keys 1 and 2 revoked                                    | Pass. It also warned the keyserver didn't show the revocation yet                                                                                                                                                                                                                                        | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 8          | Environment empty; `check` fails "no subkey"                        | Pass                                                                                                                                                                                                                                                                                                     | [step 8](trial-run/step-8.cast), [recording](https://asciinema.org/a/iUN9B7Ne4MslzZ1f)                                                                                                |
+| 9          | Trial repo archived, runs and releases public                       | Pass                                                                                                                                                                                                                                                                                                     | Not recorded; [trial repo](https://github.com/joshua-hvmn/gh-release-key-trial) shows Archived, with [five prereleases](https://github.com/joshua-hvmn/gh-release-key-trial/releases) |
+| 9          | Keys 1 and 2 stay revoked on the keyserver                          | Pass                                                                                                                                                                                                                                                                                                     | Not recorded; step 8's `list`, and step 7.1's rc.1 "is revoked"                                                                                                                       |
 
 ## Findings
 
 **Keyserver lag.** keyserver.ubuntu.com is several servers that catch up with one another. Right after each change, some requests still got the old copy:
 
-| When | Change | What lagged |
-| --- | --- | --- |
-| Step 3, 14:22 | `new` published key 1 | `new`'s own check didn't see it; `check` did 9 minutes later |
-| Step 6, 14:55–14:59 | `extend` to 90 days | `extend`'s check, the first `check`, and the rc.2 runner 4 minutes later; `check` at 14:58 was clean |
+| When                | Change                | What lagged                                                                                                                        |
+| ------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Step 3, 14:22       | `new` published key 1 | `new`'s own check didn't see it; `check` did 9 minutes later                                                                       |
+| Step 6, 14:55–14:59 | `extend` to 90 days   | `extend`'s check, the first `check`, and the rc.2 runner 4 minutes later; `check` at 14:58 was clean                               |
 | Step 7, 22:28–22:36 | `rotate --revoke-old` | `rotate`'s own check passed, then `verify` 5 to 8 minutes later got a copy without key 2 or the revocation; right 30 minutes later |
-| Step 8, 23:18 | `revoke` key 2 | `revoke`'s check didn't see the revocation yet |
+| Step 8, 23:18       | `revoke` key 2        | `revoke`'s check didn't see the revocation yet                                                                                     |
 
 `rotate`'s check passed at 22:28 and `verify` got a stale copy at 22:33, so one fresh answer doesn't mean every server has caught up.
 
