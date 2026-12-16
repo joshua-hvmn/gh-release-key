@@ -479,6 +479,9 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     run gh-release-key rotate tester/proj --yes --revoke-old
     [ "$status" -eq 0 ]
     [[ "$(subkeys)" == *"$new r s"* ]]
+    # It says the old key is revoked, and ends with what to do next
+    [[ "$output" == *"Revoked ${new:0:4} ${new:4:4}"*"as superseded."*"Next: "*"wait about half an hour"* ]]
+    [[ "$output" != *"doesn't show the revocation"* ]]
     GNUPGHOME=$MOCK_KS "$REAL_GPG" --batch --with-colons --list-keys "$MASTER" | grep -q "^sub:r:"
     run gh-release-key check tester/proj
     [ "$status" -eq 0 ]
@@ -617,6 +620,19 @@ variable() { cat "$(env_dir "$1")/vars/$2"; }
     run gh-release-key verify tester/proj "$TESTROOT/proj-v1.tar.gz" --master "$MASTER"
     [ "$status" -eq 1 ]
     [[ "$output" == *"BAD: the signature doesn't verify"* ]]
+}
+
+@test "verify: a subkey the keyserver's copy doesn't have yet is 'not verified', not BAD" {
+    gpg --batch --keyserver hkps://x --send-keys "$MASTER" # the mock keyserver, before the subkey
+    "$REAL_GPG" --batch --passphrase '' --quick-add-key "$MASTER" ed25519 sign 1y 2>/dev/null
+    sub=$(newest_subkey)
+    echo release >"$TESTROOT/f"
+    "$REAL_GPG" --batch --local-user "$sub!" --detach-sign --output "$TESTROOT/f.sig" "$TESTROOT/f"
+    run gh-release-key verify tester/proj "$TESTROOT/f" --master "$MASTER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NOT VERIFIED: it's signed by key ${sub:24:16}, which isn't in hkps://keyserver.invalid's copy"* ]]
+    [[ "$output" == *"may not have caught up"* ]]
+    [[ "$output" != *"Good signature"* && "$output" != *"BAD:"* ]]
 }
 
 @test "verify: a signature by an unbound subkey, or another master key, fails" {
