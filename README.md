@@ -190,6 +190,12 @@ steps marked `CHANGE`. Whatever you use, the job that signs should:
   releases the key already signed. gpg still reports those as good signatures from a revoked
   key. Stricter tools (makepkg, Sequoia) reject them, so plan to re-sign or re-release AUR
   packages.
+- **After any change** (`new`, `rotate`, `extend`, `revoke`), give the keyserver about half an
+  hour. keyserver.ubuntu.com is several servers that catch up with one another: in the
+  [trial run](docs/trial-run.md), fetches 4 to 8 minutes after a change still got the old copy,
+  and 30 minutes after, the new one. Until then, a release can fail its check against the
+  published key, CI can warn about an expiry you've already extended, and `verify` can miss a
+  new subkey or a revocation.
 - **Rotating without a leak** doesn't need a revocation: the old subkey's only copy was the
   secret `rotate` overwrote, so it's left to expire, and releases it signed keep verifying.
 
@@ -239,8 +245,8 @@ a key you named, and gh-release-key knows which one it's replacing.
 | ------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | CI: `Signing failed`                              | The key expired, or the secrets were edited by hand      | `gh release-key check owner/repo`, then `extend` or `rotate`                   |
 | CI: `does not verify against GPG_FINGERPRINT`     | The secret holds a different key than the variable       | `gh release-key rotate owner/repo`                                             |
-| CI: `Your key on ... can't verify this signature` | The subkey was never published                           | `gpg --keyserver keyserver.ubuntu.com --send-keys <master>`                    |
-| CI: `expires in N days`                           | Getting close to expiry                                  | `gh release-key extend owner/repo`                                             |
+| CI: `Your key on ... can't verify this signature` | Not published, or `new`/`rotate` ran < 30 min ago        | Wait, or `gpg --keyserver keyserver.ubuntu.com --send-keys <master>`           |
+| CI: `expires in N days`                           | Getting close to expiry (or `extend` ran < 30 min ago)   | `gh release-key extend owner/repo`                                             |
 | Run stuck on "Waiting"                            | It needs a reviewer's approval                           | Approve it on the run's page (the request lasts 30 days)                       |
 | Run blocked: "not allowed to deploy"              | The environment has no rule for that tag                 | `gh release-key check` says which; `--tag-pattern` sets it                     |
 | `gpg-agent has ignore-cache-for-signing set`      | The new key's back-signature can't use the agent's cache | Take it out of `gpg-agent.conf` for the run, then `gpgconf --reload gpg-agent` |
@@ -250,6 +256,7 @@ a key you named, and gh-release-key knows which one it's replacing.
 | `works with github.com only`                      | `GH_HOST` names another host, like GitHub Enterprise     | Run it with `GH_HOST` unset: bindings name github.com                          |
 | `is your master key's fingerprint`                | `GPG_FINGERPRINT` names the primary key (older setups)   | Set it to the subkey's, or delete the GPG secrets and variable, then `new`     |
 | `couldn't list ... repository secrets`            | GitHub didn't answer; nothing was changed                | Try again: a GPG secret there would be readable by any workflow                |
+| `verify`: `NOT VERIFIED`                          | Keyserver lag, or a key that isn't the project's         | Try again in half an hour; if it still fails, don't trust the file             |
 | Users: `No public key`                            | They have an old copy of your key                        | `gpg --keyserver keyserver.ubuntu.com --refresh-keys`                          |
 
 ## Security

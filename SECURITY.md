@@ -64,8 +64,10 @@ and stops at the first unexpected failure, saying where.
   as the machine).
 - **A keyserver that withholds.** It can't forge or alter your key, but it can serve an older
   copy: without an extension (CI's signing then fails, closed), or without a revocation (users
-  keep trusting a revoked subkey). After revoking, say so where your users look (a release
-  note, the README); `revoke` reminds you.
+  keep trusting a revoked subkey). Even an honest one lags: keyserver.ubuntu.com is several
+  servers that catch up with one another, so for about half an hour after a revocation a
+  fresh fetch can miss it, and `verify` still passes what the key signed. After revoking, say
+  so where your users look (a release note, the README); `revoke` reminds you.
 - **Memory.** Bash can't wipe its variables: the random passphrase and the armored subkey sit in
   gh-release-key's memory for a few seconds, and could reach swap. Use encrypted swap (or none).
 - **The passphrase as a second factor.** In CI it's stored next to the key, so it adds little
