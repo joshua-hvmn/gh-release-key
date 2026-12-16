@@ -276,6 +276,10 @@ make test-unit     # bats: the real gpg, with GitHub and the keyserver mocked
 make installcheck  # install into a temporary prefix, run it, uninstall
 ```
 
+Tested end to end against a real key and repository: [trial run](docs/trial-run.md).
+
+[![Step 5: a signed prerelease, then verify](https://asciinema.org/a/G4GEJfJYpzf8DEHK.svg)](https://asciinema.org/a/G4GEJfJYpzf8DEHK)
+
 ## License
 
 [MIT](LICENSE)
