@@ -28,6 +28,14 @@ First release.
 - github.com only: every `gh` call goes there, and a `GH_HOST` naming another host is refused.
 - A `signs-for` notation is believed only in a binding signature gpg has verified.
 - The plan says when your master key would expire before the subkey.
+- `check` exits 1 when it finds a failure, after its count, with no other message.
+- `new`, `rotate`, `extend` and `revoke` say to give the keyserver about half an hour after a
+  change: its servers catch up with one another, and the trial run got stale copies 4 to 8
+  minutes after one. `check`'s keyserver lines say so too.
+- `verify` says "NOT VERIFIED" when the signing subkey isn't in the keyserver's copy (it hasn't
+  caught up, or another key signed the file), instead of calling the signature bad.
+- `rotate --revoke-old` reports the revocation, says what to run if it fails, and ends with
+  what to do next.
 - `docs/notation.md`: the `signs-for` notation, specified.
 - `examples/release.yml`: a two-job release workflow that signs with the key, after approval,
   in a job that never runs the repository's code.

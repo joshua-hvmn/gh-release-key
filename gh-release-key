@@ -1004,6 +1004,7 @@ Delete them (Settings -> Secrets and variables -> Actions) first."
     LEFTOVER_LOCAL=$NEW_FPR
     publish
     finish_new_key
+    next_steps
 }
 
 # After publishing: the keyserver has it, this machine doesn't
@@ -1020,8 +1021,15 @@ finish_new_key() {
     say ""
     say "${C_GRN}Done.${C_0} $REPO's releases are signed by"
     say "  $(fmt_fpr "$NEW_FPR")   (expires $(fmt_date "${SK_EXPIRES[i]}"))"
+}
+
+# next_steps: what to do after new or rotate. A keyserver is several servers
+# that catch up with one another; in the trial run, a fetch 4 to 8 minutes after
+# a change still got the old copy, and 30 minutes after, the new one.
+next_steps() {
     say ""
-    say "Next: '$CMD snippet $REPO' for your README, then cut a prerelease and approve it."
+    say "Next: '$CMD snippet $REPO' for your README. Then wait about half an hour before you cut a"
+    say "release: until $KEYSERVER's servers catch up, a release can fail its check against the published key."
 }
 
 # current_key <repo>: the subkey the environment uses (its variable), or the
@@ -1109,9 +1117,15 @@ Delete them first."
         delete_local_secret "$old" || warn "couldn't delete the old subkey's secret from your keyring"
     fi
     if ((OPT_REVOKE_OLD)); then
+        AFTER_PUBLISH="$REPO now signs with $NEW_FPR, but $old isn't revoked: '$CMD revoke $REPO --key $old --reason superseded'"
         revoke_subkey "$old" 2 "Superseded by $NEW_FPR"
         publish
+        AFTER_PUBLISH=''
+        check_published "$old" revoked ||
+            warn "the keyserver doesn't show the revocation yet; its servers can take half an hour to catch up"
+        say "${C_GRN}Revoked${C_0} $(fmt_fpr "$old") as superseded."
     fi
+    next_steps
 }
 
 cmd_extend() {
@@ -1155,6 +1169,7 @@ cmd_extend() {
             warn "the keyserver doesn't show ${repos[j]}'s new expiry yet; check later with '$CMD check'"
         say "  ${repos[j]}: expires $(fmt_date "${SK_EXPIRES[i]}")"
     done
+    say "Releases in the next half hour may still see the old expiry, until $KEYSERVER's servers catch up."
 }
 
 # revoke_subkey <fpr> <code 1-3> <message>
@@ -1222,7 +1237,8 @@ cmd_revoke() {
     confirm "Revoke it? This can't be undone."
     revoke_subkey "$fpr" "$code" "${msg:-Revoked with gh-release-key: $OPT_REASON}"
     publish
-    check_published "$fpr" revoked || warn "the keyserver doesn't show the revocation yet; check later"
+    check_published "$fpr" revoked ||
+        warn "the keyserver doesn't show the revocation yet; its servers can take half an hour to catch up"
     if ((OPT_REMOVE_SECRETS)); then
         local s
         for s in "$SECRET_KEY" "$SECRET_PASS"; do
@@ -1233,7 +1249,9 @@ cmd_revoke() {
     fi
     delete_local_secret "$fpr" 2>/dev/null || true
     say "${C_GRN}Revoked.${C_0} Tell your users too (a release note, the README): a keyserver can withhold"
-    say "a revocation, and anyone who doesn't refresh your key won't see it."
+    say "a revocation, and anyone who doesn't refresh your key won't see it. For about half an hour,"
+    say "until the keyserver's servers catch up, a fresh fetch can miss it too, and verify still passes"
+    say "what this key signed."
 }
 
 cmd_list() {
@@ -1291,7 +1309,7 @@ cmd_check() {
         check_repo "$ks"
     done
     printf '\n%s failure(s), %s warning(s)\n' "$FAILS" "$WARNS"
-    ((FAILS == 0))
+    ((FAILS == 0)) || exit 1
 }
 
 # check_repo <home of the keyserver's copy, or empty>
@@ -1358,9 +1376,9 @@ check_key() {
     if [[ $st == "active ${SK_EXPIRES[i]}" ]]; then
         pass "the keyserver has it, with the same expiry"
     elif [[ $st == 'active '* ]]; then
-        note "the keyserver has another expiry: gpg --keyserver $KEYSERVER --send-keys $MASTER"
+        note "the keyserver has another expiry; if you didn't extend it in the last half hour: gpg --keyserver $KEYSERVER --send-keys $MASTER"
     else
-        fail "the keyserver doesn't have it active: gpg --keyserver $KEYSERVER --send-keys $MASTER"
+        fail "the keyserver doesn't have it active; if you didn't make it in the last half hour: gpg --keyserver $KEYSERVER --send-keys $MASTER"
     fi
 }
 
@@ -1467,11 +1485,12 @@ cmd_verify() {
     fi
     local st rc=0
     st=$(GNUPGHOME=$home gpg --batch --status-fd 1 --verify "$sig" "$file" 2>/dev/null) || rc=$?
-    local line sigfpr='' primary='' good=0 bad=0 state=good
+    local line sigfpr='' primary='' missing='' good=0 bad=0 state=good
     local -a f
     while IFS= read -r line; do
         case $line in
         '[GNUPG:] BADSIG '* | '[GNUPG:] ERRSIG '*) bad=1 ;;
+        '[GNUPG:] NO_PUBKEY '*) missing=${line#'[GNUPG:] NO_PUBKEY '} ;;
         '[GNUPG:] GOODSIG '*) good=1 ;;
         '[GNUPG:] EXPKEYSIG '*) good=1 state='made by a key that has since expired' ;;
         '[GNUPG:] REVKEYSIG '*) good=1 state=revoked ;;
@@ -1481,6 +1500,14 @@ cmd_verify() {
             ;;
         esac
     done <<<"$st"
+    # Signed by a key the copy doesn't have: not a tampered file (that's BADSIG),
+    # but nothing vouches for it either. Right after a rotate, it's keyserver lag.
+    if [[ -n $missing ]] && ((good == 0)); then
+        [[ -z $OPT_KEY_FILE ]] || die "NOT VERIFIED: it's signed by key $missing, which isn't in $OPT_KEY_FILE"
+        die "NOT VERIFIED: it's signed by key $missing, which isn't in $KEYSERVER's copy of $(fmt_fpr "$MASTER").
+If the project changed its signing key in the last half hour, the keyserver may not have caught up: try again later.
+Otherwise, it wasn't signed with this key."
+    fi
     if ((good == 0 || bad)) || [[ -z $sigfpr ]]; then
         die "BAD: the signature doesn't verify against $(fmt_fpr "$MASTER")"
     fi

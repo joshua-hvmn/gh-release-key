@@ -39,17 +39,19 @@ GitHub or a real keyserver.
 
 ## Workflow
 
-GitHub flow, with [git-workflow](https://github.com/joshua-hvmn/git-workflow) if you use it:
+git flow, with [git-workflow](https://github.com/joshua-hvmn/git-workflow) if you use it. Work
+goes into `next`, and `main` holds releases, so open pull requests against `next`:
 
 ```sh
-git b start topic my-change   # from main
+git b start topic my-change   # from next
 git c describe the change
-git b finish                  # pushes it and opens a pull request into main
+git b finish                  # pushes it and opens a pull request into next
 ```
 
-Releases are tags on main. Bump `VERSION` and add a `## vX.Y.Z` section to `CHANGELOG.md` in a
-pull request first; then `git b pre` tags a prerelease, and `git b release` tags the commit it
-tested.
+A release gets its own branch from `next`: `git b start release minor` (or `patch`, or a version)
+makes `release/vX.Y.Z` and offers to set `VERSION`; add its `## vX.Y.Z` section to `CHANGELOG.md`
+there. `git b pre` tags a prerelease to test, and `git b finish` merges the branch into `main` and
+`next`, tags the release, and pushes all three at once.
 
 ## Pull requests
 

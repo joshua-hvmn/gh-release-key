@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, "hotfix/**"]
+    branches: [main, next, "release/**", "hotfix/**"]
   pull_request:
 
 permissions:
